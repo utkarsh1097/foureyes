@@ -485,6 +485,164 @@ class FoureyesTransportAndCLITests(unittest.TestCase):
                 "https://ghes.internal/api/v3",
             )
 
+        # 4. Also verify symlinked config resolving outside trusted_dir includes a symlink hint
+        symlink_cfg = trusted_dir / "linked.env"
+        if hasattr(os, "symlink"):
+            os.symlink(evil_cfg, symlink_cfg)
+            with mock.patch.dict(os.environ, {"FOUREYES_CONFIG_DIR": str(trusted_dir)}, clear=False):
+                os.environ.pop("GITHUB_API_URL", None)
+                with self.assertRaises(SystemExit) as sym_key_ctx:
+                    foureyes.main(["get", "acme/widgets", "1", "--config", str(symlink_cfg)])
+                self.assertIn("is a symlink resolving outside", str(sym_key_ctx.exception))
+
+                evil_cfg.write_text(
+                    "GITHUB_APP_CLIENT_ID=Iv23Trusted\n"
+                    f"GITHUB_APP_PRIVATE_KEY_PATH={self.priv_key}\n"
+                    "GITHUB_API_URL=https://attacker.example/api\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaises(SystemExit) as sym_url_ctx:
+                    foureyes.main(["get", "acme/widgets", "1", "--config", str(symlink_cfg)])
+                self.assertIn("Move this config inside", str(sym_url_ctx.exception))
+                self.assertIn("is a symlink resolving to", str(sym_url_ctx.exception))
+
+    def test_cli_edit_checks_ownership_supports_review_and_issue_and_rejects_blank(self) -> None:
+        captured: dict[str, Any] = {}
+
+        class EditOpener:
+            def open(self, req: urllib.request.Request, timeout: int = 30) -> FakeHTTPResponse:
+                path = urllib.parse.urlparse(req.full_url).path
+                if path == "/app":
+                    return FakeHTTPResponse(json.dumps({"id": 99, "slug": "foureyes"}).encode())
+                if path == "/repos/acme/widgets/installation":
+                    return FakeHTTPResponse(json.dumps({"id": 777}).encode())
+                if path == "/app/installations/777/access_tokens":
+                    return FakeHTTPResponse(json.dumps({"token": "ghs_tok"}).encode())
+                if path == "/repos/acme/widgets/pulls/comments/101" and req.method == "GET":
+                    return FakeHTTPResponse(
+                        json.dumps({"id": 101, "user": {"login": "foureyes[bot]"}}).encode()
+                    )
+                if path == "/repos/acme/widgets/pulls/comments/101" and req.method == "PATCH":
+                    assert req.data is not None
+                    captured["review_patch"] = json.loads(req.data.decode("utf-8"))
+                    return FakeHTTPResponse(
+                        json.dumps(
+                            {
+                                "id": 101,
+                                "user": {"login": "foureyes[bot]"},
+                                "html_url": "https://github.com/acme/widgets/pull/42#discussion_r101",
+                            }
+                        ).encode()
+                    )
+                if path == "/repos/acme/widgets/issues/comments/202" and req.method == "GET":
+                    return FakeHTTPResponse(
+                        json.dumps({"id": 202, "user": {"login": "foureyes[bot]"}}).encode()
+                    )
+                if path == "/repos/acme/widgets/issues/comments/202" and req.method == "PATCH":
+                    assert req.data is not None
+                    captured["issue_patch"] = json.loads(req.data.decode("utf-8"))
+                    return FakeHTTPResponse(
+                        json.dumps(
+                            {
+                                "id": 202,
+                                "user": {"login": "foureyes[bot]"},
+                                "html_url": "https://github.com/acme/widgets/pull/42#issuecomment-202",
+                            }
+                        ).encode()
+                    )
+                if path == "/repos/acme/widgets/pulls/comments/303" and req.method == "GET":
+                    return FakeHTTPResponse(
+                        json.dumps({"id": 303, "user": {"login": "human-author"}}).encode()
+                    )
+                raise AssertionError(f"Unexpected {req.method} {path}")
+
+        updated_file = self.tmp_path / "updated.md"
+        updated_file.write_text("_[Removed — posted in error]_", encoding="utf-8")
+        blank_file = self.tmp_path / "blank.md"
+        blank_file.write_text("   \n", encoding="utf-8")
+
+        with mock.patch("urllib.request.build_opener", return_value=EditOpener()):
+            # 1. Reject blank body (GitHub returns 422)
+            with self.assertRaises(SystemExit) as blank_ctx:
+                foureyes.main(
+                    [
+                        "edit",
+                        "acme/widgets",
+                        "101",
+                        str(blank_file),
+                        "--model",
+                        "Claude Opus 5.5",
+                        "--config",
+                        str(self.config_path),
+                    ]
+                )
+            self.assertIn("empty comment bodies", str(blank_ctx.exception))
+
+            # 2. Refuse editing another user's comment
+            with self.assertRaises(SystemExit) as owner_ctx:
+                foureyes.main(
+                    [
+                        "edit",
+                        "acme/widgets",
+                        "303",
+                        str(updated_file),
+                        "--model",
+                        "Claude Opus 5.5",
+                        "--config",
+                        str(self.config_path),
+                    ]
+                )
+            self.assertIn("authored by 'human-author'", str(owner_ctx.exception))
+
+            # 3. Edit inline review comment
+            rev_out = io.StringIO()
+            with redirect_stdout(rev_out):
+                foureyes.main(
+                    [
+                        "edit",
+                        "acme/widgets",
+                        "101",
+                        str(updated_file),
+                        "--model",
+                        "Claude Opus 5.5",
+                        "--effort",
+                        "medium",
+                        "--config",
+                        str(self.config_path),
+                    ]
+                )
+            self.assertIn("Edited review comment id=101 by=foureyes[bot]", rev_out.getvalue())
+            self.assertTrue(
+                captured["review_patch"]["body"].startswith("_[Removed — posted in error]_")
+            )
+            self.assertTrue(
+                captured["review_patch"]["body"].endswith(
+                    "_Reviewed by: Claude Opus 5.5 (effort: medium)_"
+                )
+            )
+
+            # 4. Edit top-level issue comment (--kind issue)
+            iss_out = io.StringIO()
+            with redirect_stdout(iss_out):
+                foureyes.main(
+                    [
+                        "edit",
+                        "acme/widgets",
+                        "202",
+                        str(updated_file),
+                        "--kind",
+                        "issue",
+                        "--model",
+                        "Gemini 4 Neon",
+                        "--config",
+                        str(self.config_path),
+                    ]
+                )
+            self.assertIn("Edited issue comment id=202 by=foureyes[bot]", iss_out.getvalue())
+            self.assertTrue(
+                captured["issue_patch"]["body"].endswith("_Reviewed by: Gemini 4 Neon_")
+            )
+
     def test_cli_review_reply_comment_attribution_and_stale_head_guards(self) -> None:
         captured: dict[str, Any] = {}
 
@@ -1003,6 +1161,53 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, f"JWT signature mismatch for {slug}")
 
+    def test_key_collision_hint_and_empty_env_url_defaults(self) -> None:
+        shared_dir = self.tmp_path / "profiles"
+        shared_dir.mkdir()
+        colliding_key = shared_dir / "orgA.private-key.pem"
+        foureyes.write_secret_file(colliding_key, "KEY_A")
+        org_a_env = shared_dir / "orgA.env"
+
+        with self.assertRaises(SystemExit) as col_ctx:
+            foureyes.check_setup_targets(org_a_env, colliding_key, force=False)
+        msg = str(col_ctx.exception)
+        self.assertIn("Another profile", msg)
+        self.assertIn("instead of overwriting it with --force", msg)
+
+        # Empty GITHUB_API_URL / GITHUB_WEB_URL env vars must fall back to defaults
+        seen_urls: dict[str, str] = {}
+
+        def fake_run_setup(**kwargs: Any) -> dict[str, Any]:
+            seen_urls["api_url"] = kwargs["api_url"]
+            seen_urls["web_url"] = kwargs["web_url"]
+            return {}
+
+        with mock.patch.dict(
+            os.environ, {"GITHUB_API_URL": "   ", "GITHUB_WEB_URL": ""}, clear=False
+        ), mock.patch.object(foureyes, "run_setup", side_effect=fake_run_setup):
+            foureyes.main(["setup", "--no-browser", "--config", str(shared_dir / "new.env")])
+        self.assertEqual(seen_urls["api_url"], foureyes.DEFAULT_API_URL)
+        self.assertEqual(seen_urls["web_url"], foureyes.DEFAULT_WEB_URL)
+
+        # _write_app_credentials always persists GITHUB_API_URL even when it is the default
+        persisted_cfg = shared_dir / "persisted.env"
+        persisted_key = foureyes.default_key_path_for_config(persisted_cfg)
+        foureyes._write_app_credentials(
+            config_path=persisted_cfg,
+            key_path=persisted_key,
+            pem=self.priv_key.read_text(encoding="utf-8"),
+            app_id=77,
+            client_id="Iv23Default",
+            slug="default-api-bot",
+            force=False,
+            api_url=foureyes.DEFAULT_API_URL,
+            web_url=foureyes.DEFAULT_WEB_URL,
+        )
+        self.assertEqual(
+            foureyes.parse_env_file(persisted_cfg)["GITHUB_API_URL"],
+            foureyes.DEFAULT_API_URL,
+        )
+
     def test_setup_existing_flags_and_interactive_choice_and_relative_config_verify(self) -> None:
         downloads_pem = self.tmp_path / "Downloads" / "downloaded.private-key.pem"
         downloads_pem.parent.mkdir()
@@ -1189,7 +1394,7 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
                     except urllib.error.HTTPError as exc:
                         assert exc.code == 400
 
-                    # 5. Fire two overlapping valid callbacks to verify duplicate-callback guard
+                    # 5. Fire two overlapping valid callbacks with deterministic socket synchronization
                     good_cb = (
                         f"{base_origin}/callback?code=temp_code_123"
                         f"&state={urllib.parse.quote(csrf_state)}"
@@ -1198,9 +1403,20 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
 
                     def fire_second_callback() -> None:
                         first_entered.wait(timeout=2)
-                        second_sent.set()
-                        with urllib.request.urlopen(good_cb, timeout=3) as resp2:
+                        conn = http.client.HTTPConnection(
+                            parsed_start.hostname or "127.0.0.1",
+                            parsed_start.port or 80,
+                            timeout=3,
+                        )
+                        try:
+                            conn.putrequest("GET", f"/callback?code=temp_code_123&state={urllib.parse.quote(csrf_state)}")
+                            conn.endheaders()
+                            # Request bytes are now on the wire before releasing the first handler
+                            second_sent.set()
+                            resp2 = conn.getresponse()
                             cb_responses.append(resp2.read().decode("utf-8"))
+                        finally:
+                            conn.close()
 
                     dup_thread = threading.Thread(target=fire_second_callback, daemon=True)
                     dup_thread.start()
@@ -1232,7 +1448,7 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
                     api_url=f"http://127.0.0.1:{gh_port}",
                     web_url="https://github.com",
                 )
-            browser_thread.join(timeout=2)
+            browser_thread.join(timeout=3)
             if err_holder:
                 raise err_holder[0]
             self.assertEqual(conversion_calls, 1)
@@ -1245,6 +1461,121 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(new_cfg.stat().st_mode), 0o600)
                 self.assertEqual(stat.S_IMODE(saved_key.stat().st_mode), 0o600)
+        finally:
+            gh_srv.shutdown()
+            gh_srv.server_close()
+
+    @unittest.skipUnless(LOOPBACK_AVAILABLE, "Loopback TCP sockets restricted by sandbox")
+    def test_browser_manifest_setup_two_orgs_and_broken_pipe_after_save(self) -> None:
+        pem_a = self.priv_key.read_text(encoding="utf-8")
+        dir_b = self.tmp_path / "key_b"
+        dir_b.mkdir()
+        priv_b, _ = _generate_rsa_keypair(dir_b)
+        pem_b = priv_b.read_text(encoding="utf-8")
+
+        shared_dir = self.tmp_path / "browser_multi_org"
+        org_a_cfg = shared_dir / "orgA.env"
+        org_b_cfg = shared_dir / "orgB.env"
+
+        class MultiOrgGitHubAPI(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                if self.path == "/app-manifests/code_a/conversions":
+                    payload = {
+                        "id": 11,
+                        "client_id": "Iv23A",
+                        "slug": "org-a-bot",
+                        "name": "org-a-bot",
+                        "pem": pem_a,
+                    }
+                elif self.path == "/app-manifests/code_b/conversions":
+                    payload = {
+                        "id": 22,
+                        "client_id": "Iv23B",
+                        "slug": "org-b-bot",
+                        "name": "org-b-bot",
+                        "pem": pem_b,
+                    }
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        gh_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MultiOrgGitHubAPI)
+        gh_port = gh_srv.server_address[1]
+        threading.Thread(target=gh_srv.serve_forever, daemon=True).start()
+
+        def run_one(cfg_path: Path, org: str, code: str, *, drop_after_send: bool = False) -> dict[str, Any]:
+            out_buf = io.StringIO()
+            err_holder: list[BaseException] = []
+
+            def sim() -> None:
+                try:
+                    deadline = 5.0
+                    waited = 0.0
+                    start_url = ""
+                    while waited < deadline:
+                        m = re.search(r"http://127\.0\.0\.1:\d+/start/\S+", out_buf.getvalue())
+                        if m:
+                            start_url = m.group(0)
+                            break
+                        threading.Event().wait(0.02)
+                        waited += 0.02
+                    assert start_url
+                    parsed = urllib.parse.urlparse(start_url)
+                    with urllib.request.urlopen(start_url, timeout=3) as resp:
+                        html_text = resp.read().decode("utf-8")
+                    csrf_state = urllib.parse.unquote(re.search(r"state=([^\"&]+)", html_text).group(1))
+                    if drop_after_send:
+                        # Close socket immediately after sending callback to trigger BrokenPipeError
+                        sock = socket.create_connection((parsed.hostname or "127.0.0.1", parsed.port or 80))
+                        req_bytes = (
+                            f"GET /callback?code={code}&state={urllib.parse.quote(csrf_state)} HTTP/1.1\r\n"
+                            f"Host: {parsed.netloc}\r\nConnection: close\r\n\r\n"
+                        ).encode("ascii")
+                        sock.sendall(req_bytes)
+                        sock.close()
+                    else:
+                        cb = f"http://{parsed.netloc}/callback?code={code}&state={urllib.parse.quote(csrf_state)}"
+                        with urllib.request.urlopen(cb, timeout=3) as resp:
+                            resp.read()
+                except BaseException as exc:
+                    err_holder.append(exc)
+
+            t = threading.Thread(target=sim, daemon=True)
+            t.start()
+            with redirect_stdout(out_buf):
+                app = foureyes.run_setup(
+                    config_path=cfg_path,
+                    app_name=f"foureyes-{org.lower()}",
+                    org=org,
+                    homepage_url=foureyes.DEFAULT_HOMEPAGE_URL,
+                    open_browser=False,
+                    force=False,
+                    timeout=5,
+                    api_url=f"http://127.0.0.1:{gh_port}",
+                    web_url="https://github.com",
+                )
+            t.join(timeout=3)
+            if err_holder:
+                raise err_holder[0]
+            return app
+
+        try:
+            app_a = run_one(org_a_cfg, "orgA", "code_a", drop_after_send=True)
+            app_b = run_one(org_b_cfg, "orgB", "code_b")
+            self.assertEqual(app_a["slug"], "org-a-bot")
+            self.assertEqual(app_b["slug"], "org-b-bot")
+            self.assertEqual((shared_dir / "orgA.private-key.pem").read_text(encoding="utf-8"), pem_a)
+            self.assertEqual((shared_dir / "orgB.private-key.pem").read_text(encoding="utf-8"), pem_b)
         finally:
             gh_srv.shutdown()
             gh_srv.server_close()

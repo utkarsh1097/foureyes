@@ -180,35 +180,48 @@ def validate_repo(repo: str) -> str:
     return repo
 
 
-def api_base(cfg: dict[str, str] | None = None, *, config_path: Path | None = None) -> str:
+def check_setup_targets(config_path: Path, key_path: Path, *, force: bool) -> None:
+    if force:
+        return
+    if config_path.exists():
+        raise SystemExit(
+            f"Config already exists at {config_path}. Pass --force to overwrite."
+        )
+    if key_path.exists():
+        raise SystemExit(
+            f"Private key already exists at {key_path}, but config {config_path} does not.\n"
+            f"Another profile (for example `orgA` and `orgA.env`) may already own {key_path.name}; "
+            f"choose a distinct config name instead of overwriting it with --force."
+        )
+
+
+def api_base(
+    cfg: dict[str, str] | None = None,
+    *,
+    config_path: Path | None = None,
+    raw_config_path: Path | None = None,
+) -> str:
     env_url = (os.environ.get("GITHUB_API_URL") or "").strip().rstrip("/")
     cfg_url = ((cfg or {}).get("GITHUB_API_URL") or "").strip().rstrip("/")
     if cfg_url and cfg_url != DEFAULT_API_URL:
         trusted_dir = default_config_dir()
         in_trusted_dir = config_path is not None and _is_within_dir(config_path, trusted_dir)
         if not in_trusted_dir and env_url != cfg_url:
+            symlink_hint = ""
+            if raw_config_path is not None and raw_config_path.is_symlink():
+                symlink_hint = (
+                    f"\nNote: {raw_config_path} is a symlink resolving to {config_path}. "
+                    f"Store the real config file inside {trusted_dir} (instead of symlinking "
+                    f"from another folder) or export GITHUB_API_URL={cfg_url}."
+                )
             raise SystemExit(
                 f"Refusing untrusted GITHUB_API_URL {cfg_url!r} from config {config_path} "
-                f"outside {trusted_dir}: export GITHUB_API_URL in your environment to authorize "
-                f"a custom API host."
+                f"outside {trusted_dir}.\n"
+                f"Move this config inside {trusted_dir} to trust its custom API host "
+                f"(exporting GITHUB_API_URL globally can redirect other profiles that omit it)."
+                f"{symlink_hint}"
             )
     raw = cfg_url or env_url or DEFAULT_API_URL
-    return raw.rstrip("/")
-
-
-def web_base(cfg: dict[str, str] | None = None, *, config_path: Path | None = None) -> str:
-    env_url = (os.environ.get("GITHUB_WEB_URL") or "").strip().rstrip("/")
-    cfg_url = ((cfg or {}).get("GITHUB_WEB_URL") or "").strip().rstrip("/")
-    if cfg_url and cfg_url != DEFAULT_WEB_URL:
-        trusted_dir = default_config_dir()
-        in_trusted_dir = config_path is not None and _is_within_dir(config_path, trusted_dir)
-        if not in_trusted_dir and env_url != cfg_url:
-            raise SystemExit(
-                f"Refusing untrusted GITHUB_WEB_URL {cfg_url!r} from config {config_path} "
-                f"outside {trusted_dir}: export GITHUB_WEB_URL in your environment to authorize "
-                f"a custom web host."
-            )
-    raw = cfg_url or env_url or DEFAULT_WEB_URL
     return raw.rstrip("/")
 
 
@@ -417,6 +430,7 @@ def get_app_jwt(
     cfg: dict[str, str],
     *,
     config_path: Path,
+    raw_config_path: Path | None = None,
     strict_perms: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     config_path = config_path.resolve()
@@ -444,12 +458,19 @@ def get_app_jwt(
 
     trusted_dir = default_config_dir()
     if not _is_within_dir(config_path, trusted_dir) and _is_within_dir(key_path, trusted_dir):
+        symlink_hint = ""
+        if raw_config_path is not None and raw_config_path.is_symlink():
+            symlink_hint = (
+                f"\nNote: {raw_config_path} is a symlink resolving outside {trusted_dir}. "
+                f"Copy the real config file into {trusted_dir} (or keep its key outside "
+                f"{trusted_dir} alongside the symlink target)."
+            )
         raise SystemExit(
             f"Refusing config {config_path} outside {trusted_dir} that references a private key "
-            f"inside {trusted_dir} ({key_path})."
+            f"inside {trusted_dir} ({key_path}).{symlink_hint}"
         )
 
-    base = api_base(cfg, config_path=config_path)
+    base = api_base(cfg, config_path=config_path, raw_config_path=raw_config_path)
     jwt_token = make_jwt(issuer, key_path, strict_perms=strict_perms)
     app_info = gh_request("GET", "/app", jwt_token, base_url=base)
     return jwt_token, app_info
@@ -747,9 +768,8 @@ def _write_app_credentials(
         *([f"GITHUB_APP_CLIENT_ID={client_id}"] if client_id else []),
         f"GITHUB_APP_SLUG={slug}",
         f"GITHUB_APP_PRIVATE_KEY_PATH={key_path}",
+        f"GITHUB_API_URL={api_url.rstrip('/')}",
     ]
-    if api_url.rstrip("/") != DEFAULT_API_URL:
-        cfg_lines.append(f"GITHUB_API_URL={api_url.rstrip('/')}")
     if web_url.rstrip("/") != DEFAULT_WEB_URL:
         cfg_lines.append(f"GITHUB_WEB_URL={web_url.rstrip('/')}")
     write_secret_file(config_path, "\n".join(cfg_lines) + "\n", overwrite=force)
@@ -875,12 +895,7 @@ def run_setup_existing(
 ) -> dict[str, Any]:
     config_path = config_path.resolve()
     key_path = default_key_path_for_config(config_path)
-    if not force:
-        for existing in (config_path, key_path):
-            if existing.exists():
-                raise SystemExit(
-                    f"Config/key already exists at {existing}. Pass --force to overwrite."
-                )
+    check_setup_targets(config_path, key_path, force=force)
 
     if org:
         org = org.strip()
@@ -1020,12 +1035,7 @@ def run_setup(
     if existing and (app_name is not None or public):
         raise SystemExit("Cannot combine `--existing` with new-App flags (`--name` or `--public`).")
 
-    if not force:
-        for existing_file in (config_path, key_path):
-            if existing_file.exists():
-                raise SystemExit(
-                    f"Config/key already exists at {existing_file}. Pass --force to overwrite."
-                )
+    check_setup_targets(config_path, key_path, force=force)
 
     if org:
         org = org.strip()
@@ -1187,15 +1197,25 @@ def run_setup(
                             "key_path": str(key_path),
                             "install_url": install_url,
                         }
-                        self._send(200, _render_setup_success_html(slug, install_url, config_path))
                     except BaseException as exc:
                         result_holder["error"] = exc
                         err_msg = html.escape(redact_sensitive_path(str(exc)))
-                        self._send(
-                            500,
-                            f"Setup failed: {err_msg}".encode("utf-8"),
-                            "text/plain; charset=utf-8",
-                        )
+                        try:
+                            self._send(
+                                500,
+                                f"Setup failed: {err_msg}".encode("utf-8"),
+                                "text/plain; charset=utf-8",
+                            )
+                        except OSError:
+                            pass
+                        done_event.set()
+                        return
+
+                    # Credentials are already persisted; ignore browser disconnects sending HTML.
+                    try:
+                        self._send(200, _render_setup_success_html(slug, install_url, config_path))
+                    except OSError:
+                        pass
                     finally:
                         done_event.set()
                 return
@@ -1424,6 +1444,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmt.add_argument("body_file", help="Path to Markdown body file (or '-' for stdin)")
     add_model_flags(p_cmt)
 
+    p_edit = sub.add_parser(
+        "edit",
+        parents=[sub_common],
+        help="Edit a prior comment authored by this App",
+    )
+    p_edit.add_argument("repo", help="owner/repo")
+    p_edit.add_argument("comment_id", type=int, help="Comment ID to edit")
+    p_edit.add_argument("body_file", help="Path to updated Markdown body file (or '-' for stdin)")
+    p_edit.add_argument(
+        "--kind",
+        choices=("review", "issue"),
+        default="review",
+        help="Comment type: 'review' for inline PR comments (default), 'issue' for top-level PR comments",
+    )
+    add_model_flags(p_edit)
+
     p_dis = sub.add_parser(
         "dismiss",
         parents=[sub_common],
@@ -1450,6 +1486,9 @@ def _encoded_repo(repo: str) -> str:
 def main(argv: list[str] | None = None) -> None:
     ap = build_parser()
     args = ap.parse_args(argv)
+    raw_config_path = (
+        Path(os.path.expanduser(str(args.config))) if args.config is not None else default_config_path()
+    )
     config_path = resolve_config_path(args.config)
 
     if args.cmd == "setup":
@@ -1466,15 +1505,20 @@ def main(argv: list[str] | None = None) -> None:
             open_browser=not args.no_browser,
             force=args.force,
             timeout=args.timeout,
-            api_url=os.environ.get("GITHUB_API_URL", DEFAULT_API_URL),
-            web_url=os.environ.get("GITHUB_WEB_URL", DEFAULT_WEB_URL),
+            api_url=(os.environ.get("GITHUB_API_URL") or "").strip() or DEFAULT_API_URL,
+            web_url=(os.environ.get("GITHUB_WEB_URL") or "").strip() or DEFAULT_WEB_URL,
         )
         return
 
     check_secret_permissions(config_path, strict=args.strict_perms)
     cfg = parse_env_file(config_path)
-    base = api_base(cfg, config_path=config_path)
-    jwt_token, app_info = get_app_jwt(cfg, config_path=config_path, strict_perms=args.strict_perms)
+    base = api_base(cfg, config_path=config_path, raw_config_path=raw_config_path)
+    jwt_token, app_info = get_app_jwt(
+        cfg,
+        config_path=config_path,
+        raw_config_path=raw_config_path,
+        strict_perms=args.strict_perms,
+    )
     bot_login = f"{app_info.get('slug')}[bot]"
 
     if args.cmd == "verify":
@@ -1677,6 +1721,30 @@ def main(argv: list[str] | None = None) -> None:
             base_url=base,
         )
         print(f"Posted comment id={res['id']} by={actor_login(res)}")
+        print(f"URL: {res['html_url']}")
+
+    elif args.cmd == "edit":
+        raw_body = read_text_arg(args.body_file)
+        if not raw_body.strip():
+            raise SystemExit(
+                "GitHub rejects empty comment bodies (HTTP 422); replace with a short note "
+                "(e.g. '_[Removed — posted in error]_') instead."
+            )
+        endpoint = (
+            f"/repos/{enc_repo}/pulls/comments/{args.comment_id}"
+            if args.kind == "review"
+            else f"/repos/{enc_repo}/issues/comments/{args.comment_id}"
+        )
+        existing_comment = gh_request("GET", endpoint, token, base_url=base)
+        author = actor_login(existing_comment)
+        if author != bot_login:
+            raise SystemExit(
+                f"Refusing to edit comment {args.comment_id}: authored by {author!r}, "
+                f"not {bot_login!r}."
+            )
+        body = with_attribution(raw_body, args.model, args.effort)
+        res = gh_request("PATCH", endpoint, token, {"body": body}, base_url=base)
+        print(f"Edited {args.kind} comment id={res['id']} by={actor_login(res)}")
         print(f"URL: {res['html_url']}")
 
     elif args.cmd == "dismiss":

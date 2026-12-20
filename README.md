@@ -90,7 +90,7 @@ Verify your installation:
 
 ## CLI Reference & Harness Auto-Approval
 
-`foureyes.py` is directly executable (`#!/usr/bin/env python3`, mode `0755`). Invoking the literal script path + subcommand lets harnesses like Antigravity, Claude Code, and Codex prefix-match per subcommand—**grant auto-approval only to default read-only commands (`verify`, `get`, `diff`, `threads`)**, avoid auto-approving commands that pass `--config` (place `--config <path>` before the subcommand when switching org profiles so it stays outside default prefix rules), and keep mutating commands (`review`, `reply`, `comment`, `dismiss`, `setup`) user-approved:
+`foureyes.py` is directly executable (`#!/usr/bin/env python3`, mode `0755`). Invoking the literal script path + subcommand lets harnesses like Antigravity, Claude Code, and Codex prefix-match per subcommand—**grant auto-approval only to default read-only commands (`verify`, `get`, `diff`, `threads`)**, avoid auto-approving commands that pass `--config` (place `--config <path>` before the subcommand when switching org profiles so it stays outside default prefix rules), and keep mutating commands (`review`, `reply`, `comment`, `edit`, `dismiss`, `setup`) user-approved:
 
 ```bash
 # Create a new GitHub App (add --public for multi-org use) or connect an existing App on a new device
@@ -110,6 +110,10 @@ Verify your installation:
   --model "Claude Opus 5.5" --effort high
 ~/.agents/skills/foureyes/scripts/foureyes.py comment owner/repo 42 note.md \
   --model "Claude Opus 5.5"
+
+# Edit a prior bot comment (pass --kind issue for top-level PR comments)
+~/.agents/skills/foureyes/scripts/foureyes.py edit owner/repo <comment_id> updated.md \
+  --model "Claude Opus 5.5" --effort high
 
 # Dismiss a prior CHANGES_REQUESTED review authored by this App
 ~/.agents/skills/foureyes/scripts/foureyes.py dismiss owner/repo 42 <review_id> \
