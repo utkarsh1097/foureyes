@@ -56,7 +56,7 @@ def default_config_path() -> Path:
 
 def resolve_config_path(raw_config: Path | str | None) -> Path:
     if raw_config is None:
-        return default_config_path()
+        return default_config_path().resolve()
     return Path(os.path.expanduser(str(raw_config))).resolve()
 
 
@@ -188,6 +188,12 @@ def check_setup_targets(config_path: Path, key_path: Path, *, force: bool) -> No
             f"Config already exists at {config_path}. Pass --force to overwrite."
         )
     if key_path.exists():
+        if config_path.name == "config.env" and key_path.name == "private-key.pem":
+            raise SystemExit(
+                f"Private key already exists at {key_path}, but config {config_path} does not.\n"
+                f"This key is likely left over from an earlier setup. Back it up if you still "
+                f"need it, or re-run with --force to replace it."
+            )
         raise SystemExit(
             f"Private key already exists at {key_path}, but config {config_path} does not.\n"
             f"Another profile (for example `orgA` and `orgA.env`) may already own {key_path.name}; "
@@ -210,9 +216,9 @@ def api_base(
             symlink_hint = ""
             if raw_config_path is not None and raw_config_path.is_symlink():
                 symlink_hint = (
-                    f"\nNote: {raw_config_path} is a symlink resolving to {config_path}. "
+                    f"\nNote: {raw_config_path} is a symlink resolving to {config_path.resolve()}. "
                     f"Store the real config file inside {trusted_dir} (instead of symlinking "
-                    f"from another folder) or export GITHUB_API_URL={cfg_url}."
+                    f"from another folder)."
                 )
             raise SystemExit(
                 f"Refusing untrusted GITHUB_API_URL {cfg_url!r} from config {config_path} "
@@ -537,6 +543,15 @@ def attribution_line(model: str, effort: str | None) -> str:
     if effort and effort.strip():
         return f"_Reviewed by: {model} (effort: {effort.strip()})_"
     return f"_Reviewed by: {model}_"
+
+
+TRAILING_ATTRIBUTION_RE = re.compile(
+    r"(?:\n\n---\n)?_Reviewed by: [^\n]+_\s*$"
+)
+
+
+def strip_attribution(body: str) -> str:
+    return TRAILING_ATTRIBUTION_RE.sub("", body.rstrip()).rstrip()
 
 
 def with_attribution(body: str, model: str, effort: str | None) -> str:
@@ -1725,7 +1740,8 @@ def main(argv: list[str] | None = None) -> None:
 
     elif args.cmd == "edit":
         raw_body = read_text_arg(args.body_file)
-        if not raw_body.strip():
+        stripped_body = strip_attribution(raw_body)
+        if not stripped_body.strip():
             raise SystemExit(
                 "GitHub rejects empty comment bodies (HTTP 422); replace with a short note "
                 "(e.g. '_[Removed — posted in error]_') instead."
@@ -1742,7 +1758,7 @@ def main(argv: list[str] | None = None) -> None:
                 f"Refusing to edit comment {args.comment_id}: authored by {author!r}, "
                 f"not {bot_login!r}."
             )
-        body = with_attribution(raw_body, args.model, args.effort)
+        body = with_attribution(stripped_body, args.model, args.effort)
         res = gh_request("PATCH", endpoint, token, {"body": body}, base_url=base)
         print(f"Edited {args.kind} comment id={res['id']} by={actor_login(res)}")
         print(f"URL: {res['html_url']}")

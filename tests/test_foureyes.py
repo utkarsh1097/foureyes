@@ -10,6 +10,7 @@ import os
 import re
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -505,6 +506,20 @@ class FoureyesTransportAndCLITests(unittest.TestCase):
                     foureyes.main(["get", "acme/widgets", "1", "--config", str(symlink_cfg)])
                 self.assertIn("Move this config inside", str(sym_url_ctx.exception))
                 self.assertIn("is a symlink resolving to", str(sym_url_ctx.exception))
+                self.assertNotIn("export GITHUB_API_URL=", str(sym_url_ctx.exception))
+
+            # 5. Default config.env symlinked outside trusted_dir (invoked WITHOUT --config)
+            default_link = trusted_dir / "config.env"
+            default_link.unlink()
+            os.symlink(evil_cfg, default_link)
+            with mock.patch.dict(os.environ, {"FOUREYES_CONFIG_DIR": str(trusted_dir)}, clear=False):
+                os.environ.pop("GITHUB_API_URL", None)
+                with self.assertRaises(SystemExit) as def_sym_ctx:
+                    foureyes.main(["get", "acme/widgets", "1"])
+                msg = str(def_sym_ctx.exception)
+                self.assertIn(f"is a symlink resolving to {evil_cfg.resolve()}", msg)
+                self.assertNotIn(f"is a symlink resolving to {default_link}", msg)
+                self.assertNotIn("export GITHUB_API_URL=", msg)
 
     def test_cli_edit_checks_ownership_supports_review_and_issue_and_rejects_blank(self) -> None:
         captured: dict[str, Any] = {}
@@ -642,6 +657,30 @@ class FoureyesTransportAndCLITests(unittest.TestCase):
             self.assertTrue(
                 captured["issue_patch"]["body"].endswith("_Reviewed by: Gemini 4 Neon_")
             )
+
+            # 5. Editing text copied from `threads` replaces prior footer instead of stacking two
+            prior_file = self.tmp_path / "prior.md"
+            prior_file.write_text(
+                "Updated finding.\n\n---\n_Reviewed by: GPT-5 Codex (effort: high)_",
+                encoding="utf-8",
+            )
+            with redirect_stdout(io.StringIO()):
+                foureyes.main(
+                    [
+                        "edit",
+                        "acme/widgets",
+                        "101",
+                        str(prior_file),
+                        "--model",
+                        "Claude Opus 5.5",
+                        "--config",
+                        str(self.config_path),
+                    ]
+                )
+            edited_body = captured["review_patch"]["body"]
+            self.assertNotIn("GPT-5 Codex", edited_body)
+            self.assertEqual(edited_body.count("_Reviewed by:"), 1)
+            self.assertTrue(edited_body.endswith("\n\n---\n_Reviewed by: Claude Opus 5.5_"))
 
     def test_cli_review_reply_comment_attribution_and_stale_head_guards(self) -> None:
         captured: dict[str, Any] = {}
@@ -1174,6 +1213,15 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
         self.assertIn("Another profile", msg)
         self.assertIn("instead of overwriting it with --force", msg)
 
+        # Default config.env missing with leftover private-key.pem gives earlier-setup guidance
+        default_key = shared_dir / "private-key.pem"
+        foureyes.write_secret_file(default_key, "OLD_KEY")
+        with self.assertRaises(SystemExit) as def_col_ctx:
+            foureyes.check_setup_targets(shared_dir / "config.env", default_key, force=False)
+        def_msg = str(def_col_ctx.exception)
+        self.assertIn("earlier setup", def_msg)
+        self.assertNotIn("Another profile", def_msg)
+
         # Empty GITHUB_API_URL / GITHUB_WEB_URL env vars must fall back to defaults
         seen_urls: dict[str, str] = {}
 
@@ -1477,12 +1525,18 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
         org_a_cfg = shared_dir / "orgA.env"
         org_b_cfg = shared_dir / "orgB.env"
 
+        api_entered_a = threading.Event()
+        client_reset_a = threading.Event()
+
         class MultiOrgGitHubAPI(http.server.BaseHTTPRequestHandler):
             def log_message(self, fmt: str, *args: Any) -> None:
                 return
 
             def do_POST(self) -> None:
                 if self.path == "/app-manifests/code_a/conversions":
+                    api_entered_a.set()
+                    # Hold the response until the client has sent a TCP RST (SO_LINGER 1,0)
+                    client_reset_a.wait(timeout=2.0)
                     payload = {
                         "id": 11,
                         "client_id": "Iv23A",
@@ -1535,14 +1589,20 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
                         html_text = resp.read().decode("utf-8")
                     csrf_state = urllib.parse.unquote(re.search(r"state=([^\"&]+)", html_text).group(1))
                     if drop_after_send:
-                        # Close socket immediately after sending callback to trigger BrokenPipeError
+                        # Force a TCP RST (SO_LINGER 1,0) while the fake API holds the response
+                        # so the server's success HTML write genuinely hits ConnectionResetError/BrokenPipeError
                         sock = socket.create_connection((parsed.hostname or "127.0.0.1", parsed.port or 80))
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
                         req_bytes = (
                             f"GET /callback?code={code}&state={urllib.parse.quote(csrf_state)} HTTP/1.1\r\n"
                             f"Host: {parsed.netloc}\r\nConnection: close\r\n\r\n"
                         ).encode("ascii")
                         sock.sendall(req_bytes)
+                        assert api_entered_a.wait(timeout=2.0), "Fake API did not receive conversion request"
                         sock.close()
+                        # Give the kernel a moment to deliver the RST before the server writes 200 HTML
+                        threading.Event().wait(0.05)
+                        client_reset_a.set()
                     else:
                         cb = f"http://{parsed.netloc}/callback?code={code}&state={urllib.parse.quote(csrf_state)}"
                         with urllib.request.urlopen(cb, timeout=3) as resp:

@@ -29,6 +29,8 @@ verdicts (including on your own PRs) with explicit reviewer model attribution.
 - If the same agent session switches roles (e.g., after changing models to act
   as coder/fixer), stop using this skill and post author-side replies and
   comments using the operator's personal `gh` identity.
+- If the session that wrote the PR is asked to review it, hand the review to a
+  fresh reviewer subagent, which uses this skill.
 
 Resolve `<skill_dir>` as the literal absolute path of the directory containing
 this `SKILL.md`, and invoke `<skill_dir>/scripts/foureyes.py` **directly as an
@@ -68,8 +70,8 @@ executable binary**:
 - **Direct posting for requested reviews:** When the user asks to review or
   re-review a PR (e.g., "review PR #42", "re-review"), post the review directly
   via `foureyes.py` unless they ask for a local draft only (e.g., "draft only",
-  "don't post"). For untrusted/external PRs where the user did not explicitly
-  authorize approving, prefer `COMMENT` or ask before submitting `APPROVE`.
+  "don't post"). Submit `APPROVE` only when the user's request authorizes
+  approving; otherwise post `COMMENT` or ask before approving.
 
 ---
 
@@ -119,7 +121,7 @@ Format appended automatically by `foureyes.py`:
 - Without effort level: `_Reviewed by: Claude Opus 5.5_`
 
 Always pass `--model "<Model Name>"` (and `--effort "<level>"` when known) to
-`review`, `reply`, and `comment`.
+`review`, `reply`, `comment`, and `edit`.
 
 ---
 
