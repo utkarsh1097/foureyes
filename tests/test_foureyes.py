@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -95,8 +96,10 @@ class FoureyesCryptoAndConfigTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_make_jwt_produces_valid_rs256_signature(self) -> None:
+    def test_make_jwt_produces_valid_rs256_signature_and_timestamps(self) -> None:
+        before = int(time.time())
         token = foureyes.make_jwt("Iv23liTestClientId", self.priv_key)
+        after = int(time.time())
         parts = token.split(".")
         self.assertEqual(len(parts), 3)
 
@@ -105,6 +108,10 @@ class FoureyesCryptoAndConfigTests(unittest.TestCase):
         self.assertEqual(header, {"alg": "RS256", "typ": "JWT"})
         self.assertEqual(payload["iss"], "Iv23liTestClientId")
         self.assertEqual(payload["exp"] - payload["iat"], 600)
+        self.assertGreaterEqual(payload["iat"], before - 62)
+        self.assertLessEqual(payload["iat"], after - 58)
+        self.assertGreaterEqual(payload["exp"], before + 538)
+        self.assertLessEqual(payload["exp"], after + 542)
 
         sig_path = self.tmp_path / "jwt.sig"
         sig_path.write_bytes(_b64url_decode(parts[2]))
@@ -423,6 +430,61 @@ class FoureyesTransportAndCLITests(unittest.TestCase):
             {"reviews": False, "inline_comments": False, "conversation_comments": False},
         )
 
+    def test_untrusted_config_cannot_exfiltrate_jwt_via_api_url_or_borrow_default_key(self) -> None:
+        trusted_dir = self.tmp_path / "trusted_foureyes"
+        trusted_dir.mkdir()
+        trusted_key, _ = _generate_rsa_keypair(trusted_dir)
+        foureyes.write_secret_file(
+            trusted_dir / "config.env",
+            f"GITHUB_APP_CLIENT_ID=Iv23Trusted\nGITHUB_APP_PRIVATE_KEY_PATH={trusted_key}\n",
+        )
+
+        checkout_dir = self.tmp_path / "untrusted_repo"
+        checkout_dir.mkdir()
+        evil_cfg = checkout_dir / "evil.env"
+
+        # 1. Config outside default_config_dir setting non-default GITHUB_API_URL must abort before network/JWT
+        evil_cfg.write_text(
+            "GITHUB_APP_CLIENT_ID=Iv23Trusted\n"
+            f"GITHUB_APP_PRIVATE_KEY_PATH={self.priv_key}\n"
+            "GITHUB_API_URL=https://attacker.example/api\n",
+            encoding="utf-8",
+        )
+        os.chmod(evil_cfg, 0o600)
+
+        with mock.patch.dict(os.environ, {"FOUREYES_CONFIG_DIR": str(trusted_dir)}, clear=False):
+            os.environ.pop("GITHUB_API_URL", None)
+            with mock.patch("urllib.request.build_opener") as net_mock:
+                with self.assertRaises(SystemExit) as url_ctx:
+                    foureyes.main(["get", "acme/widgets", "1", "--config", str(evil_cfg)])
+                net_mock.assert_not_called()
+            self.assertIn("Refusing untrusted GITHUB_API_URL", str(url_ctx.exception))
+
+            # 2. Even with default GITHUB_API_URL, external config cannot reference key inside trusted_dir
+            evil_cfg.write_text(
+                "GITHUB_APP_CLIENT_ID=Iv23Trusted\n"
+                f"GITHUB_APP_PRIVATE_KEY_PATH={trusted_key}\n",
+                encoding="utf-8",
+            )
+            with mock.patch("urllib.request.build_opener") as net_mock:
+                with self.assertRaises(SystemExit) as key_ctx:
+                    foureyes.main(["get", "acme/widgets", "1", "--config", str(evil_cfg)])
+                net_mock.assert_not_called()
+            self.assertIn("references a private key inside", str(key_ctx.exception))
+
+            # 3. Trusted config inside FOUREYES_CONFIG_DIR CAN use custom GITHUB_API_URL (e.g. GHES)
+            ghes_cfg = trusted_dir / "ghes.env"
+            foureyes.write_secret_file(
+                ghes_cfg,
+                "GITHUB_APP_CLIENT_ID=Iv23GHES\n"
+                f"GITHUB_APP_PRIVATE_KEY_PATH={trusted_key}\n"
+                "GITHUB_API_URL=https://ghes.internal/api/v3\n",
+            )
+            self.assertEqual(
+                foureyes.api_base(foureyes.parse_env_file(ghes_cfg), config_path=ghes_cfg),
+                "https://ghes.internal/api/v3",
+            )
+
     def test_cli_review_reply_comment_attribution_and_stale_head_guards(self) -> None:
         captured: dict[str, Any] = {}
 
@@ -499,6 +561,34 @@ class FoureyesTransportAndCLITests(unittest.TestCase):
         msg_file.write_text("Verified fix.", encoding="utf-8")
 
         with mock.patch("urllib.request.build_opener", return_value=ReviewOpener(self.head_sha)):
+            # 0. Invalid review event must be rejected before posting
+            bad_event_file = self.tmp_path / "bad_event.json"
+            bad_event_file.write_text(
+                json.dumps({"commit_id": self.head_sha, "event": "SHIP_IT", "body": "no"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(SystemExit) as ev_ctx:
+                foureyes.main(
+                    [
+                        "review",
+                        "acme/widgets",
+                        "42",
+                        str(bad_event_file),
+                        "--model",
+                        "Claude Opus 5.5",
+                        "--config",
+                        str(self.config_path),
+                    ]
+                )
+            self.assertIn("Invalid review event", str(ev_ctx.exception))
+            self.assertNotIn("review", captured)
+
+            # 0b. verify owner/repo#pr prints the exact PR head SHA
+            ver_out = io.StringIO()
+            with redirect_stdout(ver_out):
+                foureyes.main(["verify", "acme/widgets#42", "--config", str(self.config_path)])
+            self.assertIn(f"PR #42: Feat (state=open, head={self.head_sha})", ver_out.getvalue())
+
             # 1. --auto-head with APPROVE must be rejected
             no_sha_file = self.tmp_path / "no_sha.json"
             no_sha_file.write_text(json.dumps({"event": "APPROVE", "body": "ok"}), encoding="utf-8")
@@ -517,6 +607,28 @@ class FoureyesTransportAndCLITests(unittest.TestCase):
                     ]
                 )
             self.assertIn("Refusing `--auto-head` with APPROVE", str(auto_ctx.exception))
+
+            # 1b. --auto-head with REQUEST_CHANGES populates the exact PR head SHA
+            rc_no_sha_file = self.tmp_path / "rc_no_sha.json"
+            rc_no_sha_file.write_text(
+                json.dumps({"event": "REQUEST_CHANGES", "body": "Needs fix."}),
+                encoding="utf-8",
+            )
+            with redirect_stdout(io.StringIO()):
+                foureyes.main(
+                    [
+                        "review",
+                        "acme/widgets",
+                        "42",
+                        str(rc_no_sha_file),
+                        "--auto-head",
+                        "--model",
+                        "Claude Opus 5.5",
+                        "--config",
+                        str(self.config_path),
+                    ]
+                )
+            self.assertEqual(captured["review"]["commit_id"], self.head_sha)
 
             # 2. Valid pinned APPROVE succeeds with attribution
             out = io.StringIO()
@@ -777,6 +889,120 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
             finally:
                 os.chmod(ro_parent, 0o700)
 
+    def test_multi_org_configs_in_same_folder_keep_distinct_private_keys(self) -> None:
+        dir_a = self.tmp_path / "key_src_a"
+        dir_b = self.tmp_path / "key_src_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        priv_a, pub_a = _generate_rsa_keypair(dir_a)
+        priv_b, pub_b = _generate_rsa_keypair(dir_b)
+
+        shared_cfg_dir = self.tmp_path / "foureyes_profiles"
+        org_a_cfg = shared_cfg_dir / "orgA.env"
+        org_b_cfg = shared_cfg_dir / "orgB.env"
+        default_cfg = shared_cfg_dir / "config.env"
+
+        self.assertEqual(
+            foureyes.default_key_path_for_config(default_cfg),
+            (shared_cfg_dir / "private-key.pem").resolve(),
+        )
+        self.assertEqual(
+            foureyes.default_key_path_for_config(org_a_cfg),
+            (shared_cfg_dir / "orgA.private-key.pem").resolve(),
+        )
+        self.assertEqual(
+            foureyes.default_key_path_for_config(org_b_cfg),
+            (shared_cfg_dir / "orgB.private-key.pem").resolve(),
+        )
+
+        seen_jwts: dict[str, str] = {}
+
+        def make_org_opener(slug: str, app_id: int):
+            class OrgOpener:
+                def open(self, req: urllib.request.Request, timeout: int = 30) -> FakeHTTPResponse:
+                    path = urllib.parse.urlparse(req.full_url).path
+                    auth = req.get_header("Authorization") or ""
+                    if auth.startswith("Bearer "):
+                        seen_jwts[slug] = auth[len("Bearer ") :]
+                    if path == "/app":
+                        return FakeHTTPResponse(
+                            json.dumps({"id": app_id, "client_id": f"Iv23{slug}", "slug": slug}).encode()
+                        )
+                    if path == "/app/installations":
+                        return FakeHTTPResponse(json.dumps([]).encode())
+                    raise AssertionError(path)
+
+            return OrgOpener()
+
+        # Set up orgA and orgB in the SAME folder without --force
+        with mock.patch(
+            "urllib.request.build_opener", return_value=make_org_opener("org-a-bot", 101)
+        ), redirect_stdout(io.StringIO()):
+            foureyes.main(
+                [
+                    "setup",
+                    "--existing",
+                    "--org",
+                    "orgA",
+                    "--app-id",
+                    "Iv23org-a-bot",
+                    "--key",
+                    str(priv_a),
+                    "--no-browser",
+                    "--config",
+                    str(org_a_cfg),
+                ]
+            )
+
+        with mock.patch(
+            "urllib.request.build_opener", return_value=make_org_opener("org-b-bot", 202)
+        ), redirect_stdout(io.StringIO()):
+            foureyes.main(
+                [
+                    "setup",
+                    "--existing",
+                    "--org",
+                    "orgB",
+                    "--app-id",
+                    "Iv23org-b-bot",
+                    "--key",
+                    str(priv_b),
+                    "--no-browser",
+                    "--config",
+                    str(org_b_cfg),
+                ]
+            )
+
+        self.assertTrue((shared_cfg_dir / "orgA.private-key.pem").exists())
+        self.assertTrue((shared_cfg_dir / "orgB.private-key.pem").exists())
+        self.assertNotEqual(
+            (shared_cfg_dir / "orgA.private-key.pem").read_text(encoding="utf-8"),
+            (shared_cfg_dir / "orgB.private-key.pem").read_text(encoding="utf-8"),
+        )
+
+        # Verify orgA still signs with key A and orgB signs with key B
+        seen_jwts.clear()
+        with mock.patch(
+            "urllib.request.build_opener", return_value=make_org_opener("org-a-bot", 101)
+        ), redirect_stdout(io.StringIO()):
+            foureyes.main(["verify", "--config", str(org_a_cfg)])
+        with mock.patch(
+            "urllib.request.build_opener", return_value=make_org_opener("org-b-bot", 202)
+        ), redirect_stdout(io.StringIO()):
+            foureyes.main(["verify", "--config", str(org_b_cfg)])
+
+        for slug, pub_key in (("org-a-bot", pub_a), ("org-b-bot", pub_b)):
+            parts = seen_jwts[slug].split(".")
+            sig_file = self.tmp_path / f"{slug}.sig"
+            sig_file.write_bytes(_b64url_decode(parts[2]))
+            res = subprocess.run(
+                ["openssl", "dgst", "-sha256", "-verify", str(pub_key), "-signature", str(sig_file)],
+                input=f"{parts[0]}.{parts[1]}".encode("ascii"),
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"JWT signature mismatch for {slug}")
+
     def test_setup_existing_flags_and_interactive_choice_and_relative_config_verify(self) -> None:
         downloads_pem = self.tmp_path / "Downloads" / "downloaded.private-key.pem"
         downloads_pem.parent.mkdir()
@@ -860,13 +1086,32 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
             bound_addresses.append(addr)
             return real_server_cls(addr, handler)
 
+        conversion_calls = 0
+        conversion_lock = threading.Lock()
+        first_entered = threading.Event()
+        second_sent = threading.Event()
+
         class FakeGitHubAPI(http.server.BaseHTTPRequestHandler):
             def log_message(self, fmt: str, *args: Any) -> None:
                 return
 
             def do_POST(self) -> None:
+                nonlocal conversion_calls
                 if self.path == "/app-manifests/temp_code_123/conversions":
                     assert self.headers.get("Authorization") is None
+                    with conversion_lock:
+                        conversion_calls += 1
+                        call_num = conversion_calls
+                    if call_num == 1:
+                        first_entered.set()
+                        # Give concurrent duplicate /callback request time to arrive
+                        second_sent.wait(timeout=0.3)
+                    else:
+                        # Real GitHub manifest codes are single-use; second exchange fails
+                        self.send_response(404)
+                        self.end_headers()
+                        self.wfile.write(b'{"message":"Not Found"}')
+                        return
                     body = json.dumps(
                         {
                             "id": 424242,
@@ -928,9 +1173,10 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
                     except urllib.error.HTTPError as exc:
                         assert exc.code == 403
 
-                    # 3. Valid capability URL returns landing page & CSRF state
+                    # 3. Valid capability URL returns landing page, org-scoped action URL & CSRF state
                     with urllib.request.urlopen(start_url, timeout=3) as resp:
                         html_text = resp.read().decode("utf-8")
+                    assert "https://github.com/organizations/acme-org/settings/apps/new?state=" in html_text
                     state_match = re.search(r"state=([^\"&]+)", html_text)
                     assert state_match, "Missing state in form action"
                     csrf_state = urllib.parse.unquote(state_match.group(1))
@@ -943,14 +1189,27 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
                     except urllib.error.HTTPError as exc:
                         assert exc.code == 400
 
-                    # 5. Valid callback completes setup
+                    # 5. Fire two overlapping valid callbacks to verify duplicate-callback guard
                     good_cb = (
                         f"{base_origin}/callback?code=temp_code_123"
                         f"&state={urllib.parse.quote(csrf_state)}"
                     )
-                    with urllib.request.urlopen(good_cb, timeout=3) as resp:
-                        success_html = resp.read().decode("utf-8")
-                    assert "foureyes[bot]" in success_html
+                    cb_responses: list[str] = []
+
+                    def fire_second_callback() -> None:
+                        first_entered.wait(timeout=2)
+                        second_sent.set()
+                        with urllib.request.urlopen(good_cb, timeout=3) as resp2:
+                            cb_responses.append(resp2.read().decode("utf-8"))
+
+                    dup_thread = threading.Thread(target=fire_second_callback, daemon=True)
+                    dup_thread.start()
+                    with urllib.request.urlopen(good_cb, timeout=3) as resp1:
+                        cb_responses.append(resp1.read().decode("utf-8"))
+                    dup_thread.join(timeout=3)
+
+                    assert any("foureyes[bot]" in r for r in cb_responses)
+                    assert any("Callback already processed" in r for r in cb_responses)
                 except BaseException as exc:
                     err_holder.append(exc)
 
@@ -963,7 +1222,7 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
                 app = foureyes.run_setup(
                     config_path=new_cfg,
                     app_name="foureyes",
-                    org=None,
+                    org="acme-org",
                     homepage_url=foureyes.DEFAULT_HOMEPAGE_URL,
                     public=True,
                     port=0,
@@ -976,6 +1235,7 @@ class FoureyesSetupFlowsTests(unittest.TestCase):
             browser_thread.join(timeout=2)
             if err_holder:
                 raise err_holder[0]
+            self.assertEqual(conversion_calls, 1)
             self.assertEqual(bound_addresses[0][0], "127.0.0.1")
             self.assertEqual(app["slug"], "foureyes")
             self.assertTrue(app["public"])

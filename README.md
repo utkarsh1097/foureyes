@@ -65,7 +65,7 @@ Run the interactive setup directly:
    - `foureyes` verifies the key against `GET /app`, stores a `0600` copy in `~/.config/foureyes/`, lists active installations, and reminds you to delete the unguarded copy in `~/Downloads`.
 
 #### Using `foureyes` across multiple GitHub organizations
-- **Default (`private` App):** By GitHub policy, a private GitHub App can only be installed on the single account (your personal account, or `--org <org>`) that owns it. You can maintain separate per-org private Apps via `--org <org> --config ~/.config/foureyes/<org>.env`.
+- **Default (`private` App):** By GitHub policy, a private GitHub App can only be installed on the single account (your personal account, or `--org <org>`) that owns it. You can maintain separate per-org private Apps in `~/.config/foureyes/` via `--org <org> --config ~/.config/foureyes/<org>.env` (each `<org>.env` automatically stores its own `<org>.private-key.pem`).
 - **Single App across personal repos + multiple orgs (`--public`):** Pass `--public` when running `setup` (or switch your App to *Public* in GitHub App settings). One config will then dynamically resolve installations across your personal account and any organization where you install it via `GET /repos/{owner}/{repo}/installation`. *(Note: making a GitHub App public means other GitHub users could install the App metadata on their own repos, though only you hold `private-key.pem` and can mint tokens or post as the bot.)*
 
 Verify your installation:
@@ -90,7 +90,7 @@ Verify your installation:
 
 ## CLI Reference & Harness Auto-Approval
 
-`foureyes.py` is directly executable (`#!/usr/bin/env python3`, mode `0755`), and optional flags (`--config`, `--installation-id`, `--strict-perms`) are accepted **after** the subcommand. Invoking the literal script path + subcommand lets harnesses like Antigravity, Claude Code, and Codex prefix-match per subcommand—**grant auto-approval only to read-only commands (`verify`, `get`, `diff`, `threads`)** and keep mutating commands (`review`, `reply`, `comment`, `dismiss`, `setup`) user-approved:
+`foureyes.py` is directly executable (`#!/usr/bin/env python3`, mode `0755`). Invoking the literal script path + subcommand lets harnesses like Antigravity, Claude Code, and Codex prefix-match per subcommand—**grant auto-approval only to default read-only commands (`verify`, `get`, `diff`, `threads`)**, avoid auto-approving commands that pass `--config` (place `--config <path>` before the subcommand when switching org profiles so it stays outside default prefix rules), and keep mutating commands (`review`, `reply`, `comment`, `dismiss`, `setup`) user-approved:
 
 ```bash
 # Create a new GitHub App (add --public for multi-org use) or connect an existing App on a new device

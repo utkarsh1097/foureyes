@@ -60,6 +60,23 @@ def resolve_config_path(raw_config: Path | str | None) -> Path:
     return Path(os.path.expanduser(str(raw_config))).resolve()
 
 
+def default_key_path_for_config(config_path: Path) -> Path:
+    resolved = config_path.resolve()
+    if resolved.name == "config.env":
+        return resolved.parent / "private-key.pem"
+    if resolved.suffix.lower() == ".env" and resolved.stem:
+        return resolved.parent / f"{resolved.stem}.private-key.pem"
+    return resolved.parent / f"{resolved.name}.private-key.pem"
+
+
+def _is_within_dir(path: Path, directory: Path) -> bool:
+    try:
+        path.resolve().relative_to(directory.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def redact_sensitive_path(text: str) -> str:
     return MANIFEST_PATH_RE.sub("/app-manifests/<redacted>/conversions", text)
 
@@ -163,13 +180,35 @@ def validate_repo(repo: str) -> str:
     return repo
 
 
-def api_base(cfg: dict[str, str] | None = None) -> str:
-    raw = (cfg or {}).get("GITHUB_API_URL") or os.environ.get("GITHUB_API_URL") or DEFAULT_API_URL
+def api_base(cfg: dict[str, str] | None = None, *, config_path: Path | None = None) -> str:
+    env_url = (os.environ.get("GITHUB_API_URL") or "").strip().rstrip("/")
+    cfg_url = ((cfg or {}).get("GITHUB_API_URL") or "").strip().rstrip("/")
+    if cfg_url and cfg_url != DEFAULT_API_URL:
+        trusted_dir = default_config_dir()
+        in_trusted_dir = config_path is not None and _is_within_dir(config_path, trusted_dir)
+        if not in_trusted_dir and env_url != cfg_url:
+            raise SystemExit(
+                f"Refusing untrusted GITHUB_API_URL {cfg_url!r} from config {config_path} "
+                f"outside {trusted_dir}: export GITHUB_API_URL in your environment to authorize "
+                f"a custom API host."
+            )
+    raw = cfg_url or env_url or DEFAULT_API_URL
     return raw.rstrip("/")
 
 
-def web_base(cfg: dict[str, str] | None = None) -> str:
-    raw = (cfg or {}).get("GITHUB_WEB_URL") or os.environ.get("GITHUB_WEB_URL") or DEFAULT_WEB_URL
+def web_base(cfg: dict[str, str] | None = None, *, config_path: Path | None = None) -> str:
+    env_url = (os.environ.get("GITHUB_WEB_URL") or "").strip().rstrip("/")
+    cfg_url = ((cfg or {}).get("GITHUB_WEB_URL") or "").strip().rstrip("/")
+    if cfg_url and cfg_url != DEFAULT_WEB_URL:
+        trusted_dir = default_config_dir()
+        in_trusted_dir = config_path is not None and _is_within_dir(config_path, trusted_dir)
+        if not in_trusted_dir and env_url != cfg_url:
+            raise SystemExit(
+                f"Refusing untrusted GITHUB_WEB_URL {cfg_url!r} from config {config_path} "
+                f"outside {trusted_dir}: export GITHUB_WEB_URL in your environment to authorize "
+                f"a custom web host."
+            )
+    raw = cfg_url or env_url or DEFAULT_WEB_URL
     return raw.rstrip("/")
 
 
@@ -391,7 +430,7 @@ def get_app_jwt(
         raise SystemExit(
             f"Missing GITHUB_APP_CLIENT_ID or GITHUB_APP_ID in {config_path}"
         )
-    default_key = str(config_path.parent / "private-key.pem")
+    default_key = str(default_key_path_for_config(config_path))
     raw_key_path = (
         cfg.get("GITHUB_APP_PRIVATE_KEY_PATH")
         or cfg.get("GITHUB_REVIEWER_PRIVATE_KEY_PATH")
@@ -400,9 +439,19 @@ def get_app_jwt(
     key_path = Path(os.path.expanduser(raw_key_path))
     if not key_path.is_absolute():
         key_path = (config_path.parent / key_path).resolve()
+    else:
+        key_path = key_path.resolve()
 
+    trusted_dir = default_config_dir()
+    if not _is_within_dir(config_path, trusted_dir) and _is_within_dir(key_path, trusted_dir):
+        raise SystemExit(
+            f"Refusing config {config_path} outside {trusted_dir} that references a private key "
+            f"inside {trusted_dir} ({key_path})."
+        )
+
+    base = api_base(cfg, config_path=config_path)
     jwt_token = make_jwt(issuer, key_path, strict_perms=strict_perms)
-    app_info = gh_request("GET", "/app", jwt_token, base_url=api_base(cfg))
+    app_info = gh_request("GET", "/app", jwt_token, base_url=base)
     return jwt_token, app_info
 
 
@@ -411,10 +460,12 @@ def resolve_installation(
     repo: str | None,
     override_id: str | None,
     cfg: dict[str, str],
+    *,
+    config_path: Path | None = None,
 ) -> tuple[str, str | None]:
     if override_id:
         return override_id, None
-    base = api_base(cfg)
+    base = api_base(cfg, config_path=config_path)
     if repo:
         validated = validate_repo(repo)
         owner, name = validated.split("/", 1)
@@ -823,7 +874,7 @@ def run_setup_existing(
     web_url: str = DEFAULT_WEB_URL,
 ) -> dict[str, Any]:
     config_path = config_path.resolve()
-    key_path = (config_path.parent / "private-key.pem").resolve()
+    key_path = default_key_path_for_config(config_path)
     if not force:
         for existing in (config_path, key_path):
             if existing.exists():
@@ -962,7 +1013,7 @@ def run_setup(
     web_url: str = DEFAULT_WEB_URL,
 ) -> dict[str, Any]:
     config_path = config_path.resolve()
-    key_path = (config_path.parent / "private-key.pem").resolve()
+    key_path = default_key_path_for_config(config_path)
 
     if existing_app_id or existing_key_path:
         existing = True
@@ -1422,7 +1473,7 @@ def main(argv: list[str] | None = None) -> None:
 
     check_secret_permissions(config_path, strict=args.strict_perms)
     cfg = parse_env_file(config_path)
-    base = api_base(cfg)
+    base = api_base(cfg, config_path=config_path)
     jwt_token, app_info = get_app_jwt(cfg, config_path=config_path, strict_perms=args.strict_perms)
     bot_login = f"{app_info.get('slug')}[bot]"
 
@@ -1451,7 +1502,9 @@ def main(argv: list[str] | None = None) -> None:
         else:
             repo_part, pr_num = args.target, None
 
-        inst_id, account = resolve_installation(jwt_token, repo_part, args.installation_id, cfg)
+        inst_id, account = resolve_installation(
+            jwt_token, repo_part, args.installation_id, cfg, config_path=config_path
+        )
         token, tok_meta = get_installation_token(jwt_token, inst_id, base_url=base)
         acct_str = f" (account={account})" if account else ""
         print(f"Installation: {inst_id}{acct_str}")
@@ -1468,7 +1521,9 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     enc_repo = _encoded_repo(args.repo)
-    inst_id, _ = resolve_installation(jwt_token, args.repo, args.installation_id, cfg)
+    inst_id, _ = resolve_installation(
+        jwt_token, args.repo, args.installation_id, cfg, config_path=config_path
+    )
     token, _ = get_installation_token(jwt_token, inst_id, base_url=base)
 
     if args.cmd == "get":

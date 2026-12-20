@@ -25,13 +25,15 @@ executable binary**:
 - **Invoke directly (`<skill_dir>/scripts/foureyes.py <subcommand> ...`)** — run
   one subcommand per shell call, and do **not** prefix with `python3`, `env`,
   shell variables (`$FOUREYES`), command substitutions (`$(...)`), or `&&`
-  chains. Pass any optional flags (`--config`, `--strict-perms`,
-  `--installation-id`) *after* the subcommand so `<script> <subcommand>` stays
-  prefix-matchable.
-- **Auto-approve read-only subcommands only:** Users may safely grant "Always
-  allow" to read-only inspection commands (`verify`, `get`, `diff`, `threads`).
-  Keep mutating subcommands (`review`, `reply`, `comment`, `dismiss`, `setup`)
-  gated by explicit user approval.
+  chains. If passing `--config` for a multi-org setup, place `--config <path>`
+  *before* the subcommand (`<skill_dir>/scripts/foureyes.py --config <path> get ...`)
+  so auto-approval rules for default commands cannot be reused with arbitrary
+  config files.
+- **Auto-approve read-only subcommands only (and never `--config`):** Users may
+  safely grant "Always allow" to default read-only inspection commands
+  (`verify`, `get`, `diff`, `threads`), but should **not** auto-approve commands
+  that pass `--config`. Keep mutating subcommands (`review`, `reply`, `comment`,
+  `dismiss`, `setup`) gated by explicit user approval.
 - If execution ever fails with `Permission denied` (e.g., a copy stripped the
   executable bit), run `chmod +x <skill_dir>/scripts/foureyes.py` once and then
   invoke it directly.
