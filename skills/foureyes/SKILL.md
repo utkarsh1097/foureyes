@@ -18,8 +18,19 @@ structurally separate from the human operator's personal GitHub account and
 coding session—enabling real `APPROVE`, `REQUEST_CHANGES`, and `COMMENT`
 verdicts (including on your own PRs) with explicit reviewer model attribution.
 
-Resolve `<skill_dir>` as the directory containing this `SKILL.md`, and invoke
-the CLI at `<skill_dir>/scripts/foureyes.py`.
+Resolve `<skill_dir>` as the literal absolute path of the directory containing
+this `SKILL.md`, and invoke `<skill_dir>/scripts/foureyes.py` **directly as an
+executable binary**:
+
+- **Invoke directly (`<skill_dir>/scripts/foureyes.py <subcommand> ...`)** — run
+  one subcommand per shell call, and do **not** prefix with `python3`, `env`,
+  shell variables (`$FOUREYES`), command substitutions (`$(...)`), or `&&`
+  chains. Direct invocation lets coding-agent harnesses (Antigravity, Claude
+  Code, Codex) prefix-match `<script> <subcommand>` (e.g., `verify`, `threads`,
+  `diff`, `review`) for granular auto-approval without re-prompting on every PR.
+- If execution ever fails with `Permission denied` (e.g., a copy stripped the
+  executable bit), run `chmod +x <skill_dir>/scripts/foureyes.py` once and then
+  invoke it directly.
 
 ---
 
@@ -35,7 +46,7 @@ the CLI at `<skill_dir>/scripts/foureyes.py`.
 - **If `~/.config/foureyes/config.env` does not exist yet**, instruct the user
   to run (or run with their approval) the 2-click local App Manifest setup:
   ```sh
-  python3 <skill_dir>/scripts/foureyes.py setup
+  <skill_dir>/scripts/foureyes.py setup
   ```
   Then have them click **Install App on Repositories** in their browser.
 - **Strict secret hygiene:** Never read, print, echo, log, or commit
@@ -93,13 +104,13 @@ prevent anchoring bias while keeping follow-up verifications token-efficient:
    invariants.
 2. **Verify App installation and capture current PR `head` SHA:**
    ```sh
-   python3 <skill_dir>/scripts/foureyes.py verify owner/repo#42
+   <skill_dir>/scripts/foureyes.py verify owner/repo#42
    ```
    Confirm `App: <slug>[bot]` and record the 40-character `head` commit SHA.
 3. **Fetch existing review threads and the PR diff:**
    ```sh
-   python3 <skill_dir>/scripts/foureyes.py threads owner/repo 42
-   python3 <skill_dir>/scripts/foureyes.py diff owner/repo 42
+   <skill_dir>/scripts/foureyes.py threads owner/repo 42
+   <skill_dir>/scripts/foureyes.py diff owner/repo 42
    ```
    *(Using `foureyes.py` reads through the App installation token, avoiding
    failures when local `gh` CLI is logged into a different account/org. You may
@@ -132,7 +143,7 @@ prevent anchoring bias while keeping follow-up verifications token-efficient:
      findings about unchanged lines in the top-level `body`.
 5. **Submit the review:**
    ```sh
-   python3 <skill_dir>/scripts/foureyes.py review owner/repo 42 /tmp/foureyes-review.json \
+   <skill_dir>/scripts/foureyes.py review owner/repo 42 /tmp/foureyes-review.json \
      --model "<Human-Readable Model Name>" --effort high
    ```
    *(Remove temporary payload files after posting, or pipe JSON via `-` on stdin.)*
@@ -146,20 +157,20 @@ prevent anchoring bias while keeping follow-up verifications token-efficient:
 
 - **Fetch PR metadata JSON (`title`, `state`, `draft`, `author`, `base`, `head_sha`):**
   ```sh
-  python3 <skill_dir>/scripts/foureyes.py get owner/repo 42
+  <skill_dir>/scripts/foureyes.py get owner/repo 42
   ```
 - **Reply to an existing inline review comment thread:**
   ```sh
-  python3 <skill_dir>/scripts/foureyes.py reply owner/repo 42 <root_comment_id> /tmp/reply.md \
+  <skill_dir>/scripts/foureyes.py reply owner/repo 42 <root_comment_id> /tmp/reply.md \
     --model "<Human-Readable Model Name>" --effort high
   ```
 - **Post a top-level PR conversation comment:**
   ```sh
-  python3 <skill_dir>/scripts/foureyes.py comment owner/repo 42 /tmp/comment.md \
+  <skill_dir>/scripts/foureyes.py comment owner/repo 42 /tmp/comment.md \
     --model "<Human-Readable Model Name>" --effort high
   ```
 - **Dismiss a prior `REQUEST_CHANGES` review submitted by your App:**
   ```sh
-  python3 <skill_dir>/scripts/foureyes.py dismiss owner/repo 42 <review_id> \
+  <skill_dir>/scripts/foureyes.py dismiss owner/repo 42 <review_id> \
     --message "Addressed in follow-up commit"
   ```

@@ -55,7 +55,7 @@ def parse_env_file(path: Path) -> dict[str, str]:
     if not path.exists():
         raise SystemExit(
             f"Config not found: {path}\n"
-            f"Run `python3 {Path(__file__).name} setup` to create your personal GitHub App."
+            f"Run `{Path(__file__).resolve()} setup` to create your personal GitHub App."
         )
     cfg: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():

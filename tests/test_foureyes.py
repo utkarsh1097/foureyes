@@ -145,6 +145,23 @@ class FoureyesCryptoAndConfigTests(unittest.TestCase):
             foureyes.make_jwt("12345", self.priv_key, strict_perms=True)
         self.assertIn("--strict-perms", str(ctx.exception))
 
+    @unittest.skipUnless(os.name == "posix", "POSIX executable mode check only")
+    def test_script_is_directly_executable_for_harness_prefix_matching(self) -> None:
+        script_path = SCRIPT_DIR / "foureyes.py"
+        first_line = script_path.read_text(encoding="utf-8").splitlines()[0]
+        self.assertEqual(first_line, "#!/usr/bin/env python3")
+        self.assertTrue(
+            os.access(script_path, os.X_OK),
+            f"{script_path} must remain chmod +x (0755) so agent harnesses can invoke it directly",
+        )
+        proc = subprocess.run(
+            [str(script_path), "--help"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("usage: foureyes", proc.stdout)
+
     def test_parse_env_file_supports_quotes_comments_and_export(self) -> None:
         env_file = self.tmp_path / "config.env"
         env_file.write_text(

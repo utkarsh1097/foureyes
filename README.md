@@ -42,10 +42,10 @@ ln -s ~/.local/share/foureyes/skills/foureyes ~/.gemini/skills/foureyes
 
 ### 2. Create your personal GitHub App (2 browser clicks)
 
-Run the built-in GitHub App Manifest setup:
+Run the built-in GitHub App Manifest setup directly (the script ships `chmod +x` with a `#!/usr/bin/env python3` shebang so agent harnesses can prefix-match `<script> <subcommand>` for granular auto-approval):
 
 ```bash
-python3 ~/.agents/skills/foureyes/scripts/foureyes.py setup
+~/.agents/skills/foureyes/scripts/foureyes.py setup
 ```
 *(If you installed via manual symlink, run `foureyes.py` from that path instead.)*
 
@@ -57,8 +57,8 @@ What `setup` does locally:
 Verify your installation:
 
 ```bash
-python3 ~/.agents/skills/foureyes/scripts/foureyes.py verify
-python3 ~/.agents/skills/foureyes/scripts/foureyes.py verify owner/repo#42
+~/.agents/skills/foureyes/scripts/foureyes.py verify
+~/.agents/skills/foureyes/scripts/foureyes.py verify owner/repo#42
 ```
 
 ---
@@ -76,31 +76,33 @@ python3 ~/.agents/skills/foureyes/scripts/foureyes.py verify owner/repo#42
 
 ## CLI Reference
 
-`foureyes.py` can also be invoked directly from any script or terminal:
+`foureyes.py` is executable directly (`#!/usr/bin/env python3`, mode `0755`). Invoking the literal script path + subcommand (without `python3` or `$VAR` wrappers) lets coding agents like Antigravity, Claude Code, and Codex prefix-generalize command approvals per subcommand (`foureyes.py verify`, `foureyes.py diff`, `foureyes.py review`, etc.):
 
 ```bash
-FOUREYES=~/.agents/skills/foureyes/scripts/foureyes.py
-
 # Create your personal GitHub App via local Manifest callback
-python3 "$FOUREYES" setup [--name my-reviewer] [--org my-org]
+~/.agents/skills/foureyes/scripts/foureyes.py setup [--name my-reviewer] [--org my-org]
 
 # Check App identity, installations, and optional PR head SHA
-python3 "$FOUREYES" verify [owner/repo[#42]]
+~/.agents/skills/foureyes/scripts/foureyes.py verify [owner/repo[#42]]
 
 # Fetch PR metadata, unified diff, or grouped inline review threads (JSON)
-python3 "$FOUREYES" get owner/repo 42
-python3 "$FOUREYES" diff owner/repo 42
-python3 "$FOUREYES" threads owner/repo 42
+~/.agents/skills/foureyes/scripts/foureyes.py get owner/repo 42
+~/.agents/skills/foureyes/scripts/foureyes.py diff owner/repo 42
+~/.agents/skills/foureyes/scripts/foureyes.py threads owner/repo 42
 
 # Submit a review (APPROVE | REQUEST_CHANGES | COMMENT) with mandatory model attribution
-python3 "$FOUREYES" review owner/repo 42 review.json --model "Claude Opus 4.6" --effort high
+~/.agents/skills/foureyes/scripts/foureyes.py review owner/repo 42 review.json \
+  --model "Claude Opus 4.6" --effort high
 
 # Reply to an inline thread or post a top-level PR comment
-python3 "$FOUREYES" reply owner/repo 42 <comment_id> reply.md --model "Claude Opus 4.6" --effort high
-python3 "$FOUREYES" comment owner/repo 42 note.md --model "Claude Opus 4.6"
+~/.agents/skills/foureyes/scripts/foureyes.py reply owner/repo 42 <comment_id> reply.md \
+  --model "Claude Opus 4.6" --effort high
+~/.agents/skills/foureyes/scripts/foureyes.py comment owner/repo 42 note.md \
+  --model "Claude Opus 4.6"
 
 # Dismiss a blocking REQUEST_CHANGES review previously posted by your App
-python3 "$FOUREYES" dismiss owner/repo 42 <review_id> --message "Resolved in follow-up commit"
+~/.agents/skills/foureyes/scripts/foureyes.py dismiss owner/repo 42 <review_id> \
+  --message "Resolved in follow-up commit"
 ```
 
 ---
