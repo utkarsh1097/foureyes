@@ -682,6 +682,36 @@ class FoureyesTransportAndCLITests(unittest.TestCase):
             self.assertEqual(edited_body.count("_Reviewed by:"), 1)
             self.assertTrue(edited_body.endswith("\n\n---\n_Reviewed by: Claude Opus 5.5_"))
 
+            # 6. strip_attribution only removes the generated footer (preserves prose, quotes, bare newline)
+            for literal in (
+                "The old footer said _Reviewed by: A_",
+                "> _Reviewed by: A_",
+                "Literal footer text\n_Reviewed by: human_",
+            ):
+                self.assertEqual(foureyes.strip_attribution(literal), literal)
+            self.assertEqual(
+                foureyes.strip_attribution("Line 1\r\n\r\n---\r\n_Reviewed by: Old Model_\r\n"),
+                "Line 1",
+            )
+            self.assertEqual(foureyes.strip_attribution("_Reviewed by: Old Model_"), "")
+            crlf_file = self.tmp_path / "crlf.md"
+            crlf_file.write_bytes(b"Updated CRLF.\r\n\r\n---\r\n_Reviewed by: Old Model_\r\n")
+            with redirect_stdout(io.StringIO()):
+                foureyes.main(
+                    [
+                        "edit",
+                        "acme/widgets",
+                        "101",
+                        str(crlf_file),
+                        "--model",
+                        "Claude Opus 5.5",
+                        "--config",
+                        str(self.config_path),
+                    ]
+                )
+            crlf_body = captured["review_patch"]["body"]
+            self.assertEqual(crlf_body, "Updated CRLF.\n\n---\n_Reviewed by: Claude Opus 5.5_")
+
     def test_cli_review_reply_comment_attribution_and_stale_head_guards(self) -> None:
         captured: dict[str, Any] = {}
 

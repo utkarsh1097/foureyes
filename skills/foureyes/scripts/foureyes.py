@@ -545,13 +545,12 @@ def attribution_line(model: str, effort: str | None) -> str:
     return f"_Reviewed by: {model}_"
 
 
-TRAILING_ATTRIBUTION_RE = re.compile(
-    r"(?:\n\n---\n)?_Reviewed by: [^\n]+_\s*$"
-)
+TRAILING_ATTRIBUTION_RE = re.compile(r"(?:^|\n\n---\n)_Reviewed by: [^\n]+_$")
 
 
 def strip_attribution(body: str) -> str:
-    return TRAILING_ATTRIBUTION_RE.sub("", body.rstrip()).rstrip()
+    normalized = body.replace("\r\n", "\n").rstrip()
+    return TRAILING_ATTRIBUTION_RE.sub("", normalized).rstrip()
 
 
 def with_attribution(body: str, model: str, effort: str | None) -> str:
