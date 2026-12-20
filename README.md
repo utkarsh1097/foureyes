@@ -1,19 +1,19 @@
 # `foureyes` — Independent GitHub App PR Reviewer for Local Coding Agents
 
-**Enforce the Four-Eyes Principle on pull requests using the local coding-agent subscriptions you already pay for.**
+**Write with one subscription, review with another—enforcing the Four-Eyes Principle on pull requests from any local coding agent.**
 
-`foureyes` is a portable, zero-dependency Agent Skill (`SKILL.md` + Python stdlib/`openssl` CLI) for **Claude Code**, **Codex**, **Gemini CLI / Antigravity**, and **Cursor**. Instead of posting AI reviews under your personal GitHub account via `gh pr review`, `foureyes` posts through a **user-owned personal GitHub App (`<app>[bot]`)**—drawing a hard line between **you + your coder harness** (the author) and **the reviewer seat** (`<app>[bot]`).
+`foureyes` is a portable, zero-dependency Agent Skill (`SKILL.md` + Python stdlib/`openssl` CLI) for **Claude Code**, **Codex**, **Gemini CLI / Antigravity**, and **Cursor**. Instead of posting AI reviews under your personal GitHub account via `gh pr review`, `foureyes` posts through a **user-owned GitHub App (`<app>[bot]`)**—drawing a hard line between **you + your coder harness** (the author) and **the reviewer seat** (`<app>[bot]`).
 
 ---
 
 ## Why `foureyes`?
 
+- **Write with one subscription, review with another:** Author a PR in one harness (e.g., Claude Code) and review it from a second vendor's harness (e.g., Codex or Gemini)—or vice versa. You get genuine cross-model scrutiny, and reviews run on idle allowance from your second subscription instead of consuming your active coding quota. *(If you only carry one subscription, `foureyes` falls back cleanly to a fresh, unanchored subagent session of the same model.)*
+- **Shift deep reviews onto included seat usage:** Full local-harness reviews (with repo execution, test reproduction, and multi-pass verification) use capacity already included in Pro, Max, Plus, and Team plans rather than per-review SaaS fees or per-token API bills. *(Savings apply to plans with included usage; usage-billed plans such as current [Claude Enterprise](https://claude.com/pricing) bill tokens at API rates.)*
 - **Real `APPROVE` and `REQUEST_CHANGES` on your own PRs:** GitHub blocks `gh pr review --approve` and `--request-changes` under your personal account (`Pull request authors can't approve their own pull requests` / HTTP 422). A dedicated GitHub App is a distinct actor on GitHub with real review states.
-- **Cross-model review & iteration loops without per-seat SaaS or API bills:** Author a PR in Claude Code, then ask Codex or Gemini (in a clean session) to review, post inline `REQUEST_CHANGES`, verify your fix commit (`prev..HEAD`), and `APPROVE`—all on flat-rate CLI subscriptions you already have.
-- **Clean PR timelines with mandatory model attribution:** AI feedback never masquerades as your personal comments. Every review, reply, and comment automatically carries an attribution footer:
-  > `_Reviewed by: Claude Opus 4.6 (effort: high)_`
-- **One config across personal repos and multiple organizations:** Dynamically resolves installation IDs per `owner/repo` (`GET /repos/{owner}/{repo}/installation`) and fetches diffs/threads via the App token—even when local `gh` CLI is logged into a different account.
-- **Zero dependencies, 100% user-owned keys:** Single Python 3.9+ script using only the standard library + `openssl`. No `pip install`, no Docker container, no hosted backend, and no shared keys.
+- **Clean PR timelines with mandatory model attribution:** AI feedback never masquerades as your personal comments. Every review, reply, and comment automatically ends with an attribution footer:
+  > `_Reviewed by: Claude Opus 5.5 (effort: high)_`
+- **Zero dependencies, 100% user-owned keys:** Single Python script (Python 3.9+ on macOS, Python 3.11+ tested on Linux/macOS CI) using only the standard library + `openssl`. No `pip install`, no Docker container, no hosted backend, and no shared keys.
 
 ---
 
@@ -32,6 +32,7 @@ npx skills add utkarsh1097/foureyes -g
 
 ```bash
 git clone https://github.com/utkarsh1097/foureyes.git ~/.local/share/foureyes
+mkdir -p ~/.claude/skills ~/.codex/skills ~/.gemini/skills
 
 # Symlink into whichever coding agent(s) you use:
 ln -s ~/.local/share/foureyes/skills/foureyes ~/.claude/skills/foureyes
@@ -40,19 +41,32 @@ ln -s ~/.local/share/foureyes/skills/foureyes ~/.gemini/skills/foureyes
 ```
 </details>
 
-### 2. Create your personal GitHub App (2 browser clicks)
+### 2. Create (or connect) your GitHub App
 
-Run the built-in GitHub App Manifest setup directly (the script ships `chmod +x` with a `#!/usr/bin/env python3` shebang so agent harnesses can prefix-match `<script> <subcommand>` for granular auto-approval):
+Run the interactive setup directly:
 
 ```bash
 ~/.agents/skills/foureyes/scripts/foureyes.py setup
 ```
 *(If you installed via manual symlink, run `foureyes.py` from that path instead.)*
 
-What `setup` does locally:
-1. Opens your browser to GitHub's **New GitHub App** confirmation page with least-privilege permissions pre-filled (`pull_requests: write`, `contents: read`, `issues: read`, `metadata: read`, webhooks disabled, private visibility).
-   - *Note:* GitHub requires every App name on `github.com` to be globally unique—pick any unused name (e.g., `foureyes-yourhandle` or `team-foureyes`).
-2. Receives the one-time localhost callback, saves `private-key.pem` and `config.env` under `~/.config/foureyes/` with strict `0600` permissions, and gives you a 1-click **Install App on Repositories** button.
+`setup` prompts you to choose between:
+1. **Create a new GitHub App (2 browser clicks, default):**
+   - Opens GitHub's **New GitHub App** confirmation page via a local capability URL with least-privilege permissions pre-filled (`pull_requests: write`, `contents: read`, `issues: read`, `metadata: read`, webhooks disabled).
+   - GitHub requires every App name on `github.com` to be globally unique—pick any unused name.
+   - Saves `private-key.pem` and `config.env` under `~/.config/foureyes/` with strict `0600` permissions and gives you a 1-click **Install App on Repositories** button.
+2. **Connect an existing GitHub App on a new device (`--existing`):**
+   - GitHub supports up to 25 per-device private keys on a single App (`https://github.com/settings/apps/<your-app>` -> **Generate a private key**).
+   - Select option `[2]` interactively, or pass flags directly:
+     ```bash
+     ~/.agents/skills/foureyes/scripts/foureyes.py setup --existing \
+       --app-id <client-id-or-app-id> --key ~/Downloads/your-app.private-key.pem
+     ```
+   - `foureyes` verifies the key against `GET /app`, stores a `0600` copy in `~/.config/foureyes/`, lists active installations, and reminds you to delete the unguarded copy in `~/Downloads`.
+
+#### Using `foureyes` across multiple GitHub organizations
+- **Default (`private` App):** By GitHub policy, a private GitHub App can only be installed on the single account (your personal account, or `--org <org>`) that owns it. You can maintain separate per-org private Apps via `--org <org> --config ~/.config/foureyes/<org>.env`.
+- **Single App across personal repos + multiple orgs (`--public`):** Pass `--public` when running `setup` (or switch your App to *Public* in GitHub App settings). One config will then dynamically resolve installations across your personal account and any organization where you install it via `GET /repos/{owner}/{repo}/installation`. *(Note: making a GitHub App public means other GitHub users could install the App metadata on their own repos, though only you hold `private-key.pem` and can mint tokens or post as the bot.)*
 
 Verify your installation:
 
@@ -66,55 +80,52 @@ Verify your installation:
 ## Running a Cross-Model PR Review & Fix Loop
 
 1. **Author & open a PR** in your primary coding harness (e.g., Claude Code or Gemini).
-2. **Independent Pass 1 review** — in a separate agent harness (or fresh session), prompt:
+2. **Independent Pass 1 review** — in a second agent harness (or fresh session), prompt:
    > *"Review `owner/repo#42` using `foureyes` and post the review."*
-   - `foureyes` spawns a clean subagent (zero authoring bias), checks repo rules (`REVIEW.md`, `CLAUDE.md`, `AGENTS.md`), inspects existing threads + diff via the App token, pins the 40-char `head` SHA, and posts an attributed `REQUEST_CHANGES` / `APPROVE` / `COMMENT` review as `<your-app>[bot]`.
+   - `foureyes` spawns a clean subagent (zero authoring bias), reads repository guidelines (`REVIEW.md`, `CLAUDE.md`, `AGENTS.md`) from the trusted **base branch**, fetches existing threads (with GraphQL `is_resolved` / `is_outdated` state) and the diff via the App token, verifies the 40-char `head` SHA has not moved, and posts an attributed `REQUEST_CHANGES` / `APPROVE` / `COMMENT` review as `<your-app>[bot]`.
 3. **Iterate & fix** — back in your coder harness, address the inline `[bot]` findings, add regression tests, and push.
-4. **Targeted Pass 2 verification** — ask the reviewer session to re-verify `owner/repo#42`. It audits the incremental `prev..HEAD` diff, confirms fixes, and submits `APPROVE`. *(After 2 passes or a major rewrite, `SKILL.md` automatically resets to a fresh subagent reading `foureyes.py threads` first so context never rots.)*
+4. **Targeted Pass 2 verification** — ask the reviewer session to re-verify `owner/repo#42`. It audits the incremental `prev..HEAD` diff, confirms fixes, and submits `APPROVE`. *(After 2 passes or a major rewrite, `SKILL.md` resets to a fresh subagent reading `foureyes.py threads` first so context stays sharp.)*
 
 ---
 
-## CLI Reference
+## CLI Reference & Harness Auto-Approval
 
-`foureyes.py` is executable directly (`#!/usr/bin/env python3`, mode `0755`). Invoking the literal script path + subcommand (without `python3` or `$VAR` wrappers) lets coding agents like Antigravity, Claude Code, and Codex prefix-generalize command approvals per subcommand (`foureyes.py verify`, `foureyes.py diff`, `foureyes.py review`, etc.):
+`foureyes.py` is directly executable (`#!/usr/bin/env python3`, mode `0755`), and optional flags (`--config`, `--installation-id`, `--strict-perms`) are accepted **after** the subcommand. Invoking the literal script path + subcommand lets harnesses like Antigravity, Claude Code, and Codex prefix-match per subcommand—**grant auto-approval only to read-only commands (`verify`, `get`, `diff`, `threads`)** and keep mutating commands (`review`, `reply`, `comment`, `dismiss`, `setup`) user-approved:
 
 ```bash
-# Create your personal GitHub App via local Manifest callback
-~/.agents/skills/foureyes/scripts/foureyes.py setup [--name my-reviewer] [--org my-org]
+# Create a new GitHub App (add --public for multi-org use) or connect an existing App on a new device
+~/.agents/skills/foureyes/scripts/foureyes.py setup [--name my-reviewer] [--org my-org] [--public]
+~/.agents/skills/foureyes/scripts/foureyes.py setup --existing --app-id <id> --key <path-to.pem>
 
-# Check App identity, installations, and optional PR head SHA
+# Read-only inspection (safe to auto-approve in your agent harness)
 ~/.agents/skills/foureyes/scripts/foureyes.py verify [owner/repo[#42]]
-
-# Fetch PR metadata, unified diff, or grouped inline review threads (JSON)
 ~/.agents/skills/foureyes/scripts/foureyes.py get owner/repo 42
 ~/.agents/skills/foureyes/scripts/foureyes.py diff owner/repo 42
 ~/.agents/skills/foureyes/scripts/foureyes.py threads owner/repo 42
 
-# Submit a review (APPROVE | REQUEST_CHANGES | COMMENT) with mandatory model attribution
+# Write operations (keep gated by user confirmation)
 ~/.agents/skills/foureyes/scripts/foureyes.py review owner/repo 42 review.json \
-  --model "Claude Opus 4.6" --effort high
-
-# Reply to an inline thread or post a top-level PR comment
+  --model "Claude Opus 5.5" --effort high
 ~/.agents/skills/foureyes/scripts/foureyes.py reply owner/repo 42 <comment_id> reply.md \
-  --model "Claude Opus 4.6" --effort high
+  --model "Claude Opus 5.5" --effort high
 ~/.agents/skills/foureyes/scripts/foureyes.py comment owner/repo 42 note.md \
-  --model "Claude Opus 4.6"
+  --model "Claude Opus 5.5"
 
-# Dismiss a blocking REQUEST_CHANGES review previously posted by your App
+# Dismiss a prior CHANGES_REQUESTED review authored by this App
 ~/.agents/skills/foureyes/scripts/foureyes.py dismiss owner/repo 42 <review_id> \
   --message "Resolved in follow-up commit"
 ```
 
 ---
 
-## Security, Branch Protection & ToS Notes
+## Security, Branch Protection & Provider Terms
 
-- **Least-privilege permissions & `0600` local storage:** Your App only requests `pull_requests: write`, `contents: read`, `issues: read`, and `metadata: read` (it **cannot** push code, mutate workflows, or change repo settings). Credentials live outside repositories in `~/.config/foureyes/` (`0700` dir, `0600` files); pass `--strict-perms` to abort if permissions are ever widened.
+- **Least-privilege permissions & prompt-injection guardrails:** Your App requests only `pull_requests: write`, `contents: read`, `issues: read`, and `metadata: read` (it **cannot** push code, mutate workflows, or change repo settings). Credentials live outside repositories in `~/.config/foureyes/` (`0700` dir, `0600` files); pass `--strict-perms` to abort if permissions are ever widened. `SKILL.md` treats PR diffs/comments/head files strictly as untrusted data, reads review rules from the base branch, and requires explicit user consent before posting `APPROVE`.
 - **GitHub Branch Protection & `CODEOWNERS`:**
-  - Unlike `github-actions[bot]`, an `APPROVE` from a custom GitHub App with `pull_requests: write` **can count toward "Require approvals (1)"** on a PR you opened. Be mindful in shared team repos where human peer review is required by policy (org admins control App installation approval).
-  - Conversely, a GitHub App `[bot]` cannot be listed in `CODEOWNERS`, so it will not satisfy *"Require review from Code Owners."*
-  - If your App posts `REQUEST_CHANGES` on a protected branch, merge is blocked until the same App posts `APPROVE` or you run `foureyes.py dismiss`.
-- **Interactive local use vs. headless CI (Model Provider ToS):** `foureyes` is designed for **human-triggered, interactive local reviews** inside your terminal. Do not wire personal consumer OAuth subscriptions (e.g., Claude Pro/Max or ChatGPT Plus/Pro) into unattended webhook/CI daemons—use commercial API keys for headless team CI automation.
+  - Submitting `APPROVE` or `REQUEST_CHANGES` as `<app>[bot]` gives explicit review state tracking on PRs (including your own). However, whether an App with read-only `contents` access counts toward branch-protection *"Required approvals"*—or whether `dismiss` is permitted on a protected branch—depends on your repository's branch-protection / ruleset configuration (many protected branches require reviewers with repository write access or designated dismissal actors, and a `[bot]` cannot be listed in `CODEOWNERS`). Do not rely on a self-owned bot as a compliance substitute where human peer review is required.
+- **Interactive local use vs. CI/CD subscriptions:** `foureyes` is designed for **human-triggered, interactive local reviews** inside your terminal. If you consider running agent subscriptions in headless CI, check your provider's specific rules:
+  - **OpenAI:** Recommends [API keys for CI/CD and headless jobs](https://learn.chatgpt.com/docs/auth) rather than interactive subscription sign-in.
+  - **Anthropic:** Supports personal/team subscription tokens (`claude setup-token`) in [Claude Code GitHub Actions](https://code.claude.com/docs/en/github-actions), while recommending API keys for secrets shared across repositories or org-wide automation.
 
 ---
 
