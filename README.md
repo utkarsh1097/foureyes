@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/bot-avatar.png" width="96" alt="foureyes reviewer bot icon" />
+</p>
+
 # `foureyes` — Independent GitHub App PR Reviewer for Local Coding Agents
 
 **Write with one subscription, review with another—enforcing the Four-Eyes Principle on pull requests from any local coding agent.**
@@ -55,6 +59,7 @@ Run the interactive setup directly:
    - Opens GitHub's **New GitHub App** confirmation page via a local capability URL with least-privilege permissions pre-filled (`pull_requests: write`, `contents: read`, `issues: read`, `metadata: read`, webhooks disabled).
    - GitHub requires every App name on `github.com` to be globally unique—pick any unused name.
    - Saves `private-key.pem` and `config.env` under `~/.config/foureyes/` with strict `0600` permissions and gives you a 1-click **Install App on Repositories** button.
+   - *Optional bot icon:* Upload [`assets/bot-avatar.png`](./assets/bot-avatar.png) under your GitHub App's **Settings -> Display information -> Upload a logo** (GitHub's App Manifest API doesn't upload logos automatically) so `<app>[bot]` reviews stand out visually from personal comments.
 2. **Connect an existing GitHub App on a new device (`--existing`):**
    - GitHub supports up to 25 per-device private keys on a single App (`https://github.com/settings/apps/<your-app>` -> **Generate a private key**).
    - Select option `[2]` interactively, or pass flags directly:
