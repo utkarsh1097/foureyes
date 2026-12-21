@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/bot-avatar.png" width="96" alt="foureyes reviewer bot icon" />
+</p>
+
 # `foureyes` — Independent GitHub App PR Reviewer for Local Coding Agents
 
 **Write with one subscription, review with another—enforcing the Four-Eyes Principle on pull requests from any local coding agent.**
@@ -55,6 +59,7 @@ Run the interactive setup directly:
    - Opens GitHub's **New GitHub App** confirmation page via a local capability URL with least-privilege permissions pre-filled (`pull_requests: write`, `contents: read`, `issues: read`, `metadata: read`, webhooks disabled).
    - GitHub requires every App name on `github.com` to be globally unique—pick any unused name.
    - Saves `private-key.pem` and `config.env` under `~/.config/foureyes/` with strict `0600` permissions and gives you a 1-click **Install App on Repositories** button.
+   - *Optional bot icon:* Upload [`assets/bot-avatar.png`](./assets/bot-avatar.png) under your GitHub App's **Settings -> Display information -> Upload a logo** (GitHub's App Manifest API doesn't upload logos automatically) so `<app>[bot]` reviews stand out visually from personal comments.
 2. **Connect an existing GitHub App on a new device (`--existing`):**
    - GitHub supports up to 25 per-device private keys on a single App (`https://github.com/settings/apps/<your-app>` -> **Generate a private key**).
    - Select option `[2]` interactively, or pass flags directly:
@@ -85,6 +90,8 @@ Verify your installation:
    - `foureyes` spawns a clean subagent (zero authoring bias), reads repository guidelines (`REVIEW.md`, `CLAUDE.md`, `AGENTS.md`) from the trusted **base branch**, fetches existing threads (with GraphQL `is_resolved` / `is_outdated` state) and the diff via the App token, verifies the 40-char `head` SHA has not moved, and posts an attributed `REQUEST_CHANGES` / `APPROVE` / `COMMENT` review as `<your-app>[bot]`.
 3. **Iterate & fix** — back in your coder harness, address the inline `[bot]` findings, add regression tests, and push.
 4. **Targeted Pass 2 verification** — ask the reviewer session to re-verify `owner/repo#42`. It audits the incremental `prev..HEAD` diff, confirms fixes, and submits `APPROVE`. *(After 2 passes or a major rewrite, `SKILL.md` resets to a fresh subagent reading `foureyes.py threads` first so context stays sharp.)*
+
+> **Live example:** See [utkarsh1097/foureyes-demo#2](https://github.com/utkarsh1097/foureyes-demo/pull/2) for an end-to-end cross-vendor PR loop (fixes authored with Claude, independently reviewed with Gemini via `foureyes`).
 
 ---
 
@@ -126,7 +133,8 @@ Verify your installation:
 
 - **Least-privilege permissions & prompt-injection guardrails:** Your App requests only `pull_requests: write`, `contents: read`, `issues: read`, and `metadata: read` (it **cannot** push code, mutate workflows, or change repo settings). Credentials live outside repositories in `~/.config/foureyes/` (`0700` dir, `0600` files); pass `--strict-perms` to abort if permissions are ever widened. `SKILL.md` treats PR diffs/comments/head files strictly as untrusted data, reads review rules from the base branch, and requires explicit user consent before posting `APPROVE`.
 - **GitHub Branch Protection & `CODEOWNERS`:**
-  - Submitting `APPROVE` or `REQUEST_CHANGES` as `<app>[bot]` gives explicit review state tracking on PRs (including your own). However, whether an App with read-only `contents` access counts toward branch-protection *"Required approvals"*—or whether `dismiss` is permitted on a protected branch—depends on your repository's branch-protection / ruleset configuration (many protected branches require reviewers with repository write access or designated dismissal actors, and a `[bot]` cannot be listed in `CODEOWNERS`). Do not rely on a self-owned bot as a compliance substitute where human peer review is required.
+  - Submitting `APPROVE` or `REQUEST_CHANGES` as `<app>[bot]` gives explicit review state tracking on PRs (including your own).
+  - In our test (classic branch protection, 1 required approving review, App with `contents: read`), the App's `APPROVE` did **not** satisfy the rule (`reviewDecision` stayed `REVIEW_REQUIRED`), and a `[bot]` cannot be listed in `CODEOWNERS`. Verify this behavior on your own repository (including with repository rulesets or modified App permissions), and do not rely on the bot as a substitute for required human peer review or compliance sign-off. *(Whether `dismiss` is permitted on a protected branch depends on that branch's dismissal-actor restrictions.)*
 - **Interactive local use vs. CI/CD subscriptions:** `foureyes` is designed for **human-triggered, interactive local reviews** inside your terminal. If you consider running agent subscriptions in headless CI, check your provider's specific rules:
   - **OpenAI:** Recommends [API keys for CI/CD and headless jobs](https://learn.chatgpt.com/docs/auth) rather than interactive subscription sign-in.
   - **Anthropic:** Supports personal/team subscription tokens (`claude setup-token`) in [Claude Code GitHub Actions](https://code.claude.com/docs/en/github-actions), while recommending API keys for secrets shared across repositories or org-wide automation.
