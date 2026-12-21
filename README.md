@@ -91,7 +91,7 @@ Verify your installation:
 3. **Iterate & fix** — back in your coder harness, address the inline `[bot]` findings, add regression tests, and push.
 4. **Targeted Pass 2 verification** — ask the reviewer session to re-verify `owner/repo#42`. It audits the incremental `prev..HEAD` diff, confirms fixes, and submits `APPROVE`. *(After 2 passes or a major rewrite, `SKILL.md` resets to a fresh subagent reading `foureyes.py threads` first so context stays sharp.)*
 
-> **Live example:** See [utkarsh1097/foureyes-demo#1](https://github.com/utkarsh1097/foureyes-demo/pull/1) for an end-to-end PR loop (`REQUEST_CHANGES` -> inline thread & `edit` -> fix commit -> `dismiss` -> `APPROVE`) posted by a `foureyes` GitHub App.
+> **Live example:** See [utkarsh1097/foureyes-demo#2](https://github.com/utkarsh1097/foureyes-demo/pull/2) for an end-to-end cross-vendor PR loop (authored with Gemini, independently reviewed with Claude via `foureyes`).
 
 ---
 
